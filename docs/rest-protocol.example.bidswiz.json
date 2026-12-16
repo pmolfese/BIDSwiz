@@ -1,0 +1,213 @@
+{
+  "schemaVersion": "0.1-draft",
+  "name": "Resting state MRI",
+  "revision": 2,
+  "description": "Illustrative proposed BIDSwiz format; not an implemented schema.",
+  "conflictPolicy": "requireReview",
+  "unmatchedPolicy": "requireReview",
+  "rules": [
+    {
+      "id": "localizer",
+      "name": "Localizers",
+      "match": {
+        "all": [
+          {
+            "field": "dicom.SeriesDescription",
+            "operator": "glob",
+            "value": "*localizer*",
+            "caseSensitive": false
+          }
+        ]
+      },
+      "action": "exclude",
+      "reason": "Protocol excludes localizer acquisitions"
+    },
+    {
+      "id": "t1w",
+      "name": "T1 anatomy",
+      "match": {
+        "all": [
+          {
+            "field": "dicom.ProtocolName",
+            "operator": "equals",
+            "value": "t1_mprage",
+            "caseSensitive": true
+          }
+        ]
+      },
+      "action": "include",
+      "output": {
+        "datatype": "anat",
+        "suffix": "T1w",
+        "entities": {}
+      }
+    },
+    {
+      "id": "rest-bold",
+      "name": "Rest BOLD",
+      "match": {
+        "all": [
+          {
+            "field": "dicom.ProtocolName",
+            "operator": "glob",
+            "value": "rest_bold*",
+            "caseSensitive": true
+          },
+          {
+            "field": "dicom.ImageType",
+            "operator": "contains",
+            "value": "ORIGINAL"
+          }
+        ]
+      },
+      "action": "include",
+      "qualityExpectations": [
+        {
+          "field": "derived.volumeCount",
+          "operator": "atLeast",
+          "value": 200,
+          "unit": "volumes",
+          "onFailure": "requireReview",
+          "onUnknown": "requireReview",
+          "evidence": {
+            "origin": "userConfiguredProtocolExpectation",
+            "displayLabel": "Below configured minimum",
+            "interpretation": "reviewFlagNotProofOfIncompleteAcquisition"
+          }
+        }
+      ],
+      "output": {
+        "datatype": "func",
+        "suffix": "bold",
+        "entities": {
+          "task": "rest"
+        },
+        "runPolicy": "includedAcquisitionOrder"
+      },
+      "sidecarOverrides": {
+        "TaskName": "rest"
+      }
+    },
+    {
+      "id": "fmap-ap",
+      "name": "Rest fieldmap AP",
+      "match": {
+        "all": [
+          {
+            "field": "dicom.ProtocolName",
+            "operator": "equals",
+            "value": "se_epi_AP",
+            "caseSensitive": true
+          }
+        ]
+      },
+      "action": "include",
+      "output": {
+        "datatype": "fmap",
+        "suffix": "epi",
+        "entities": {
+          "acq": "rest",
+          "dir": "AP"
+        }
+      }
+    },
+    {
+      "id": "fmap-pa",
+      "name": "Rest fieldmap PA",
+      "match": {
+        "all": [
+          {
+            "field": "dicom.ProtocolName",
+            "operator": "equals",
+            "value": "se_epi_PA",
+            "caseSensitive": true
+          }
+        ]
+      },
+      "action": "include",
+      "output": {
+        "datatype": "fmap",
+        "suffix": "epi",
+        "entities": {
+          "acq": "rest",
+          "dir": "PA"
+        }
+      }
+    },
+    {
+      "id": "dwi",
+      "name": "Diffusion",
+      "match": {
+        "all": [
+          {
+            "field": "dicom.ProtocolName",
+            "operator": "equals",
+            "value": "dwi_64dir",
+            "caseSensitive": true
+          }
+        ]
+      },
+      "action": "include",
+      "output": {
+        "datatype": "dwi",
+        "suffix": "dwi",
+        "entities": {}
+      }
+    }
+  ],
+  "associations": [
+    {
+      "id": "rest-pepolar",
+      "type": "b0DistortionCorrection",
+      "scope": "sameParticipantAndSession",
+      "sourceRuleIds": [
+        "fmap-ap",
+        "fmap-pa"
+      ],
+      "sourceCardinality": {
+        "fmap-ap": 1,
+        "fmap-pa": 1
+      },
+      "targetRuleIds": [
+        "rest-bold"
+      ],
+      "targetPolicy": "allIncludedMatches",
+      "onMissingOrAmbiguousSources": "requireReview",
+      "identifierPolicy": "sessionAndGroupOrdinalWithinParticipant",
+      "emit": [
+        "B0FieldIdentifier",
+        "B0FieldSource",
+        "IntendedForBIDSURI"
+      ],
+      "method": "pepolar"
+    }
+  ],
+  "outputPreferences": {
+    "compression": "gzip",
+    "existingFiles": "requireReview",
+    "defaultOutputDirectory": "~/Studies/Pilot_BIDS",
+    "allowWorkspaceOverride": true
+  },
+  "studyAssignment": {
+    "participant": {
+      "strategy": "suggestNextAvailableNumericLabel",
+      "prefix": "sub-",
+      "width": 3,
+      "start": 1,
+      "step": 1
+    },
+    "session": {
+      "strategy": "suggestNextAvailableForConfirmedParticipant",
+      "prefix": "ses-",
+      "width": 2,
+      "start": 1,
+      "step": 1,
+      "allowOmission": true
+    },
+    "lookup": "selectedOutputDatasetAndBatchReservations",
+    "requireConfirmation": true,
+    "onUnknownIdentity": "requireReview",
+    "onCollision": "requireReview",
+    "onReimport": "reuseConfirmedAssignmentOrReview"
+  }
+}
