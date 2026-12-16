@@ -28,7 +28,7 @@ struct ContentView: View {
                     Button("Import configuration…") { store.chooseConfiguration() }
                 } label: { Label(store.config.name + (store.dirty ? " •" : ""), systemImage: "slider.horizontal.3") }.frame(maxWidth: 260)
                 Button("Save configuration…") { store.saveConfiguration() }
-                Button { store.showSettings = true } label: { Image(systemName: "gearshape") }.help("Configuration settings and dcm2niix")
+                Button { store.showSettings = true } label: { Image(systemName: "gearshape") }.help("Protocol configuration settings")
             }.padding(18).background(.bar)
             Divider()
             HStack(spacing: 0) {
@@ -77,7 +77,7 @@ struct ContentView: View {
             }
             group.notify(queue: .main) { store.importURLs(collector.urls) }; return true
         }
-        .sheet(isPresented: $store.showSettings) { SettingsView(store: store) }
+        .sheet(isPresented: $store.showSettings) { ProtocolSettingsView(store: store) }
         .sheet(isPresented: $store.showImportWarnings) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Configuration import review").font(.title2.bold())
@@ -87,6 +87,7 @@ struct ContentView: View {
             }.padding(24).frame(width: 650, height: 480)
         }
         .alert("BIDSwiz", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
+            if store.converterUnavailable { SettingsLink { Text("Open Settings…") } }
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
         .alert("Conversion complete", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {

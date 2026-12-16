@@ -13,5 +13,8 @@ import SwiftUI
             ContentView()
         }
         .defaultSize(width: 1280, height: 850)
+        Settings {
+            ConverterSettingsView()
+        }
     }
 }

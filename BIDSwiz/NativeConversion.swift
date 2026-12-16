@@ -86,9 +86,10 @@ enum NativeConversion {
         }
         let descriptor = pipe.fileHandleForReading.fileDescriptor
         let started = Date()
+        let timeoutMessage = "dcm2niix exceeded the \(Int(timeout))-second time limit."
         var log = Data(), pending = "", buffer = [UInt8](repeating: 0, count: 65536), ended = false
         while !ended {
-            guard Date().timeIntervalSince(started) < timeout else { throw Engine.engineError("dcm2niix exceeded the one-hour per-series time limit.") }
+            guard Date().timeIntervalSince(started) < timeout else { throw Engine.engineError(timeoutMessage) }
             var pollDescriptor = pollfd(fd: descriptor, events: Int16(POLLIN | POLLHUP), revents: 0)
             let ready = poll(&pollDescriptor, 1, 200)
             if ready < 0 { if errno == EINTR { continue }; throw Engine.engineError("Could not read dcm2niix output.") }
@@ -108,7 +109,7 @@ enum NativeConversion {
         if let fraction = converterFraction(pending) { onProgress(fraction) }
         // A converter may close stdout before exiting. Keep the same timeout.
         while process.isRunning {
-            guard Date().timeIntervalSince(started) < timeout else { throw Engine.engineError("dcm2niix exceeded the one-hour per-series time limit.") }
+            guard Date().timeIntervalSince(started) < timeout else { throw Engine.engineError(timeoutMessage) }
             Thread.sleep(forTimeInterval: 0.05)
         }
         process.waitUntilExit()
@@ -124,7 +125,7 @@ enum NativeConversion {
         let records = NativeRules.assess(workspace, config)
         let (output, groups) = try preflight(workspace, config, records)
         let executable = NSString(string: executable).expandingTildeInPath
-        guard fm.isExecutableFile(atPath: executable) else { throw Engine.engineError("Locate an executable dcm2niix in Settings.") }
+        guard NativeConverterLocation.isExecutable(executable) else { throw Engine.engineError("Choose an executable dcm2niix in BIDSwiz → Settings… (Command-comma).") }
         let stage = output.appendingPathComponent(".bidswiz-staging-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: stage) }

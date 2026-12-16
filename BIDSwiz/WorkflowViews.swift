@@ -97,6 +97,7 @@ struct OutputView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 Text("Review output").font(.largeTitle.bold())
+                ConverterSummaryView()
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("BIDS dataset directory").font(.headline)

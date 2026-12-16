@@ -29,4 +29,4 @@ if [[ ! -f "$ARCHIVE_BUILD/libarchive/libarchive.a" ]]; then
   cmake --build "$ARCHIVE_BUILD" --target archive_static -j 6
 fi
 xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=14.0 -I "$ARCHIVE_SOURCE/libarchive" \
-  -I "$ARCHIVE_BUILD" -c BIDSwiz/Native/BIDSwizNative.cpp -o .build/BIDSwizNative.o
+  -I "$ARCHIVE_BUILD" -c BIDSwiz/Native/ArchiveBridge.cpp -o .build/ArchiveBridge.o

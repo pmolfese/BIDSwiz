@@ -9,9 +9,9 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 ./scripts/prepare-native.sh
-xcrun swiftc -swift-version 5 -module-cache-path .build/module-cache -import-objc-header BIDSwiz/Native/BIDSwizNative.h \
+xcrun swiftc -swift-version 5 -module-cache-path .build/module-cache -import-objc-header BIDSwiz/Native/BIDSwiz-Bridging-Header.h \
   BIDSwiz/Models.swift BIDSwiz/ReviewGuidance.swift BIDSwiz/DICOMHeaderReader.swift BIDSwiz/Native*.swift \
-  tests/NativeEngineTests.swift .build/BIDSwizNative.o .build/dependencies/archive-build/libarchive/libarchive.a \
+  tests/NativeEngineTests.swift .build/ArchiveBridge.o .build/dependencies/archive-build/libarchive/libarchive.a \
   -lc++ -lz -liconv -o .build/native-engine-tests
 .build/native-engine-tests
 xcrun swiftc -swift-version 5 -module-cache-path .build/module-cache BIDSwiz/Models.swift BIDSwiz/ReviewGuidance.swift tests/ReviewGuidanceTests.swift -o .build/review-guidance-tests

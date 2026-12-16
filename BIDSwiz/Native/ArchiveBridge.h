@@ -5,11 +5,9 @@
 //  protection within the United States (17 U.S.C. § 105). International copyrights
 //  may apply.
 
-#ifndef BIDSWIZ_NATIVE_H
-#define BIDSWIZ_NATIVE_H
-#include <stddef.h>
+#ifndef BIDSWIZ_ARCHIVE_BRIDGE_H
+#define BIDSWIZ_ARCHIVE_BRIDGE_H
 #include <stdint.h>
-#include <zlib.h>
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -344,7 +344,7 @@ struct OverrideView: View {
     }
 }
 
-struct SettingsView: View {
+struct ProtocolSettingsView: View {
     @ObservedObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var editing: MappingRule?
@@ -368,7 +368,6 @@ struct SettingsView: View {
                 }
             }.frame(minHeight: 130)
             Divider()
-            HStack { VStack(alignment: .leading) { Text("dcm2niix executable").font(.headline); Text(store.dcm2niixPath.isEmpty ? "Not found" : store.dcm2niixPath).font(.caption).textSelection(.enabled) }; Spacer(); Button("Locate…") { store.locateConverter() } }
             HStack { Text("Saves rules and association recipes. Series exclusions and overrides belong only to the current import.").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Save configuration…") { store.saveConfiguration() } }
         }.padding(24).frame(width: 680, height: 600).textFieldStyle(.roundedBorder)
         .sheet(item: $editing) { rule in

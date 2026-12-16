@@ -31,7 +31,8 @@ import Darwin
     @Published var showImportWarnings = false
     @Published var importWarnings: [String] = []
     @Published var conversionReport: String?
-    @Published var dcm2niixPath: String = UserDefaults.standard.string(forKey: "dcm2niix") ?? (["/opt/homebrew/bin/dcm2niix", "/usr/local/bin/dcm2niix"] + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { String($0) + "/dcm2niix" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? ""
+    var converterLocation: NativeConverterLocation { .resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "") }
+    var converterUnavailable: Bool { !converterLocation.isAvailable }
 
     var selectedSeries: DICOMSeries? { workspace.series.first { $0.id == selectedSeriesID } }
     var selectedAssessment: SeriesAssessment? { assessments.first { $0.id == selectedSeriesID } }
@@ -205,20 +206,16 @@ import Darwin
             }
         }
     }
-    func locateConverter() {
-        let panel = NSOpenPanel(); panel.title = "Locate the dcm2niix executable"
-        present(panel) { response in
-            if response == .OK, let url = panel.url {
-                self.dcm2niixPath = url.path; UserDefaults.standard.set(url.path, forKey: "dcm2niix")
-            }
-        }
-    }
     private func present(_ panel: NSSavePanel, completion: @escaping (NSApplication.ModalResponse) -> Void) {
         if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
         else { panel.begin(completionHandler: completion) }
     }
     func convert() {
-        perform("convert", title: "Converting included series with dcm2niix…", extra: ["dcm2niixPath": dcm2niixPath]) { response in
+        let converter = converterLocation
+        guard converter.isAvailable else {
+            error = "dcm2niix is unavailable. Open BIDSwiz → Settings… (Command-comma) and choose an executable, or install dcm2niix and use automatic discovery."; return
+        }
+        perform("convert", title: "Converting included series with dcm2niix…", extra: ["dcm2niixPath": converter.path]) { response in
             self.message = response.message; self.conversionReport = response.report
             if let records = response.assessments { self.assessments = records }
         }

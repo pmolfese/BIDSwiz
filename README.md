@@ -18,7 +18,7 @@ open .build/BIDSwiz.app
 6. Click **Convert To BIDS**. All unresolved series must first be mapped, explicitly included where appropriate, or excluded. Repeated assignments receive unused run numbers automatically; existing files are preserved.
 7. **Save configuration…** saves reusable rules, minimum-volume expectations, sidecar overrides, association recipes, and an optional default destination. Manual exclusions, study assignments and per-series overrides are not stored in that configuration.
 
-The gear button opens configuration settings, including rules without current matches and a dcm2niix executable chooser. Homebrew and PATH locations are detected automatically.
+The gear button opens protocol configuration settings, including rules without current matches. Open **BIDSwiz → Settings…** (**⌘,**) to select the dcm2niix executable. Automatic discovery uses the app’s PATH in order, then `/opt/homebrew/bin` and `/usr/local/bin` for Finder launches. A custom selection is saved on this Mac across protocols; **Use automatic discovery** restores the default. Settings shows the resolved path and offers **Check version**. Review output also shows the selected converter and a Settings shortcut.
 
 **Guided review:** orange review messages explain what is missing and offer a button to reach the relevant control; their question-mark bubbles show the same instructions. Clicking Include records the acquisition decision, then scrolls and focuses the first unresolved assignment field (or Apply Rule if the draft is complete). It does not silently apply a reusable rule. Changing a match header copies that header's value from the selected series; a missing header clears the value and explains the absence. Configuration Settings remains a manual editor when there is no selected-series context.
 
@@ -39,9 +39,7 @@ The build compiles the Swift application and a small archive bridge, statically 
 
 After `scripts/prepare-native.sh`, the Xcode project also builds for **My Mac**. App Sandbox is disabled for this development build so the app can invoke the selected converter and read selected folder trees. dcm2niix is not bundled or downloaded automatically.
 
-Native tests generate synthetic DICOM files directly in Swift. They exercise header encodings, grouping, exclusions, archive safety, rules, run allocation, and actual dcm2niix conversion when `/opt/homebrew/bin/dcm2niix` exists. Set `BIDSWIZ_DCM2NIIX` to another executable to run that integration check. Tests do not require Python.
-
-The old Python engine is retained only as a migration reference at `tests/reference_backend.py`. Its optional tests and `scripts/make_demo.py` require separately installed pydicom; they are not shipped or run by the app.
+Native tests generate synthetic DICOM files directly in Swift. They exercise header encodings, grouping, exclusions, archive safety, rules, run allocation, converter discovery, and actual dcm2niix conversion when an installation is found. Set `BIDSWIZ_DCM2NIIX` to another executable to run that integration check. The legacy Python backend, tests, and demo generator have been removed; the application and test suite do not require Python.
 
 ## Swift DICOM header reader
 
@@ -50,6 +48,8 @@ The app contains a focused Swift adaptation of dicom-rs 0.10.0's element decodin
 Supported header encodings include explicit and implicit little-endian, explicit big-endian, and deflated explicit little-endian. Compressed-pixel files such as JPEG and RLE retain readable headers without requiring image codecs. Raw datasets without a Part 10 preamble are recognized for the supported uncompressed encodings. Unknown transfer syntaxes and malformed headers are reported in the import notices. Big-endian headers are read directly; a dcm2niix JSON fallback is not needed.
 
 Deflated headers stream through macOS system zlib. ZIP/tar/gzip extraction uses bundled libarchive through a small C++ bridge. All rules, suggestions, study assignments, associations, conversion orchestration, and progress reporting are Swift.
+
+`BIDSwiz/Native/ArchiveBridge.h` and `.cpp` contain only archive extraction. `BIDSwiz-Bridging-Header.h` exposes that interface and system zlib to Swift. `BIDSwiz/Resources/Licenses` contains the required dependency notices; generated files and caches belong under `.build`. The packaging script recreates the app's resource directory from current inputs on each build.
 
 This is not a full port of dicom-rs and does not inherit its full conformance claims. It does not decode pixels, validate every DICOM tag, interpret vendor CSA/private fields, or infer enhanced multiframe volume counts. Character sets outside the implemented Foundation mappings leave undecodable values unknown and trigger review. See [third-party notices](THIRD_PARTY_NOTICES.md) for exact source provenance and limits.
 

@@ -1,0 +1,108 @@
+//  Developed by P. Molfese, National Institutes of Health (NIH).
+//
+//  This software is a "work of the United States Government" prepared by a federal
+//  employee as part of official duties. As such, it is not subject to copyright
+//  protection within the United States (17 U.S.C. § 105). International copyrights
+//  may apply.
+
+import SwiftUI
+import AppKit
+
+struct ConverterSettingsView: View {
+    @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
+    @State private var refreshID = UUID()
+    @State private var selectionError: String?
+    @State private var version = ""
+    @State private var checkingVersion = false
+    private var location: NativeConverterLocation { .resolve(override: executableOverride) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Label("dcm2niix", systemImage: "gearshape.2").font(.title2.bold())
+            Text("BIDSwiz uses your installed dcm2niix to convert included DICOM series into NIfTI images and JSON sidecars.")
+                .foregroundStyle(.secondary)
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(executableOverride.isEmpty ? "Automatic discovery" : "Custom executable").font(.headline)
+                    Label(location.isAvailable ? "Ready · \(location.source)" : "Choose an executable or install dcm2niix, then refresh.",
+                          systemImage: location.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                        .foregroundStyle(location.isAvailable ? Color.green : Color.orange)
+                    if !location.path.isEmpty {
+                        Text(location.path).font(.system(.callout, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack {
+                        Button("Choose executable…", action: chooseExecutable)
+                        if !executableOverride.isEmpty {
+                            Button("Use automatic discovery") { executableOverride = "" }
+                        }
+                        Spacer()
+                        Button("Refresh") { refreshID = UUID(); version = "" }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
+            }.id(refreshID)
+            Text("Automatic discovery checks the app’s PATH in order, then /opt/homebrew/bin and /usr/local/bin. Choose a custom executable if your shell uses a different PATH.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Check version", action: checkVersion).disabled(!location.isAvailable || checkingVersion)
+                if checkingVersion { ProgressView().controlSize(.small) }
+            }
+            if !version.isEmpty { Text(version).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            Text("This preference applies to all protocols and is saved on this Mac. Changes apply to the next conversion.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(24).frame(width: 560)
+        .onChange(of: executableOverride) { version = "" }
+        .alert("Cannot use this executable", isPresented: Binding(get: { selectionError != nil }, set: { if !$0 { selectionError = nil } })) {
+            Button("OK") { selectionError = nil }
+        } message: { Text(selectionError ?? "") }
+    }
+
+    private func chooseExecutable() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose dcm2niix"
+        panel.message = "Select the dcm2niix executable. Press Command-Shift-G to enter a folder such as /opt/homebrew/bin."
+        panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
+        if !location.path.isEmpty { panel.directoryURL = URL(fileURLWithPath: location.path).deletingLastPathComponent() }
+        let completion: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            guard NativeConverterLocation.isExecutable(url.path) else {
+                selectionError = "Select an executable file. The chosen file cannot be run."; return
+            }
+            executableOverride = url.path
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
+        else { panel.begin(completionHandler: completion) }
+    }
+
+    private func checkVersion() {
+        let path = location.path
+        checkingVersion = true; version = ""
+        Task { @MainActor in
+            let message = await Task.detached(priority: .userInitiated) {
+                do {
+                    let (status, output) = try NativeConversion.runConverter(path, arguments: ["--version"], timeout: 10) { _ in }
+                    // dcm2niix can return a nonzero status (e.g. 3) for a successful version query.
+                    let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return text.isEmpty ? "No version information returned (exit \(status))." : String(text.prefix(2000))
+                } catch { return error.localizedDescription }
+            }.value
+            if location.path == path { version = message }
+            checkingVersion = false
+        }
+    }
+}
+
+struct ConverterSummaryView: View {
+    @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
+    private var location: NativeConverterLocation { .resolve(override: executableOverride) }
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("dcm2niix converter").font(.headline)
+                Text(location.isAvailable ? "\(location.source) · \(location.path)" : "Not available. Open Settings to choose dcm2niix.")
+                    .font(.caption).foregroundStyle(location.isAvailable ? Color.secondary : Color.orange).textSelection(.enabled)
+            }
+            Spacer()
+            SettingsLink { Text("Settings…") }
+        }
+    }
+}

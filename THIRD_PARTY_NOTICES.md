@@ -21,15 +21,13 @@ No Rust compiler or Rust library is needed to build or run BIDSwiz. AFNI/CTN, li
 
 ## libarchive 3.8.4
 
-Statically linked for ZIP and tar/gzip extraction through `BIDSwiz/Native/BIDSwizNative.cpp`. No libarchive source is copied into the application's original source files. The dependency is fetched and built by `scripts/prepare-native.sh`.
+Statically linked for ZIP and tar/gzip extraction through `BIDSwiz/Native/ArchiveBridge.cpp`. No libarchive source is copied into the application's original source files. The dependency is fetched and built by `scripts/prepare-native.sh`.
 
 Source: https://github.com/libarchive/libarchive/releases/tag/v3.8.4
 Archive SHA-256: `c7b847b57feacf5e182f4d14dd6cae545ac6843d55cb725f58e107cdf1c9ad73`.
 
 Its BSD and per-file notices are retained in `BIDSwiz/Resources/Licenses/libarchive-COPYING.txt` and `libarchive-source-notices.txt`, and accompany the app. The build uses macOS system zlib and iconv. The bridge enables only ZIP, tar, and gzip readers.
 
-## External converter and optional reference tests
+## External converter
 
 The user selects an external dcm2niix executable. It is not redistributed in this app bundle and retains its own license: https://github.com/rordenlab/dcm2niix/blob/master/license.txt.
-
-The historical Python backend under `tests/reference_backend.py` and optional fixture scripts use separately installed pydicom (MIT). Neither Python nor pydicom is included in or invoked by the native application. GDCM was evaluated but is not used or distributed in this build.

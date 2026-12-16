@@ -112,6 +112,7 @@ import Foundation
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent("bidswiz-native-tests-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
+        try converterDiscovery(root)
         let inputs = root.appendingPathComponent("inputs"), output = root.appendingPathComponent("bids")
         try fm.createDirectory(at: inputs, withIntermediateDirectories: true)
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
@@ -261,8 +262,10 @@ import Foundation
         try fails("Changed input must fail before converter runs") { _ = try NativeConversion.convert(workspace: changed, config: config, executable: fake.path, progress: quiet) }
         let preserved = try Data(contentsOf: occupied)
         try check(preserved == Data("preserve".utf8), "Existing file remains unchanged")
-        let converter = ProcessInfo.processInfo.environment["BIDSWIZ_DCM2NIIX"] ?? "/opt/homebrew/bin/dcm2niix"
+        let converter = NativeConverterLocation.resolve(override: ProcessInfo.processInfo.environment["BIDSWIZ_DCM2NIIX"] ?? "").path
         if fm.isExecutableFile(atPath: converter) {
+            let (_, version) = try NativeConversion.runConverter(converter, arguments: ["--version"], timeout: 10) { _ in }
+            try check(version.contains("dcm2niiX") || version.contains("dcm2niix"), "Settings version query reads real dcm2niix output, including a nonzero version exit status")
             let result = try NativeConversion.convert(workspace: workspace, config: recipeConfig, executable: converter, progress: NativeProgress { updates.append($0) })
             try check(result.files?.count == 4, "Actual dcm2niix conversion of repeated T1/T2 series")
             for name in result.files ?? [] {
@@ -282,5 +285,39 @@ import Foundation
             try check(updates.contains { $0.stage == "Series converted" && $0.completed == 4 }, "Conversion progress completes")
         } else { print("SKIP: real conversion; set BIDSWIZ_DCM2NIIX to test it.") }
         print("Passed \(checks) native checks.")
+    }
+
+    static func converterDiscovery(_ root: URL) throws {
+        let fm = FileManager.default
+        let first = root.appendingPathComponent("first bin"), second = root.appendingPathComponent("second"), fallback = root.appendingPathComponent("fallback")
+        for directory in [first, second, fallback] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let executable = directory.appendingPathComponent("dcm2niix")
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        }
+        let path = first.path + ":" + second.path
+        let automatic = NativeConverterLocation.resolve(environmentPath: path, fallbackDirectories: [fallback.path])
+        try check(automatic.path == first.appendingPathComponent("dcm2niix").path && automatic.source == "PATH", "PATH order takes precedence over fallback installations, including paths with spaces")
+        let custom = second.appendingPathComponent("dcm2niix").path
+        try check(NativeConverterLocation.resolve(override: custom, environmentPath: path).path == custom, "Explicit executable overrides PATH")
+        let missing = NativeConverterLocation.resolve(override: root.appendingPathComponent("missing").path, environmentPath: path)
+        try check(!missing.isAvailable && !missing.path.isEmpty, "Missing explicit executable never silently falls back")
+        try check(!NativeConverterLocation.resolve(override: first.path).isAvailable, "A searchable directory is not an executable file")
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: first.appendingPathComponent("dcm2niix").path)
+        try check(NativeConverterLocation.resolve(environmentPath: path, fallbackDirectories: []).path == custom, "Non-executable PATH candidates are skipped")
+        let finder = NativeConverterLocation.resolve(environmentPath: "/usr/bin:/bin", fallbackDirectories: [fallback.path])
+        try check(finder.path == fallback.appendingPathComponent("dcm2niix").path && finder.source == "Standard installation location", "Finder launch can use a standard installation fallback")
+        let absent = NativeConverterLocation.resolve(environmentPath: "", fallbackDirectories: [])
+        try check(absent.path.isEmpty && !absent.isAvailable, "Empty discovery produces an actionable missing state")
+        try check(!NativeConverterLocation.resolve(environmentPath: ":.:relative:", fallbackDirectories: []).isAvailable, "Discovery does not execute from an unspecified current directory")
+        // Selecting another installation and resetting to automatic must affect the next resolution.
+        let suite = "BIDSwiz.ConverterTests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        preferences.set(custom, forKey: NativeConverterLocation.preferenceKey)
+        try check(NativeConverterLocation.resolve(override: preferences.string(forKey: NativeConverterLocation.preferenceKey) ?? "", environmentPath: "", fallbackDirectories: []).path == custom, "Saved executable survives a fresh preference read")
+        preferences.set("", forKey: NativeConverterLocation.preferenceKey)
+        try check(NativeConverterLocation.resolve(override: preferences.string(forKey: NativeConverterLocation.preferenceKey) ?? "", environmentPath: second.path, fallbackDirectories: []).source == "PATH", "Reset restores automatic PATH discovery")
     }
 }

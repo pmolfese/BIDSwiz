@@ -5,7 +5,7 @@
 //  protection within the United States (17 U.S.C. § 105). International copyrights
 //  may apply.
 
-#include "BIDSwizNative.h"
+#include "ArchiveBridge.h"
 #include <archive.h>
 #include <archive_entry.h>
 #include <string>
