@@ -29,6 +29,20 @@ done
 iconutil --convert icns "$stage/AppIcon.iconset" --output "$APP/Contents/Resources/BIDSwiz.icns"
 cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json "$APP/Contents/Resources/"
 cp BIDSwiz/App/Credits.rtf LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+# Read the app target's versions with Command Line Tools alone.
+project=BIDSwiz.xcodeproj/project.xcproj
+target_index=0
+while target_name=$(plutil -extract "targets.$target_index.name" raw "$project" 2>/dev/null); do
+  [[ $target_name == BIDSwiz ]] && break
+  (( ++target_index ))
+done
+if [[ $target_name != BIDSwiz ]]; then
+  print -u2 -- "Could not find the BIDSwiz target in $project."
+  exit 1
+fi
+settings="targets.$target_index.build-settings"
+version=$(plutil -extract "$settings.MARKETING_VERSION" raw "$project")
+build_number=$(plutil -extract "$settings.CURRENT_PROJECT_VERSION" raw "$project")
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,8 +50,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>BIDSwiz</string>
 <key>CFBundleDisplayName</key><string>BIDSwiz</string>
 <key>CFBundleIdentifier</key><string>org.bidswiz.desktop</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.2</string>
 <key>CFBundleExecutable</key><string>BIDSwiz</string>
 <key>CFBundleIconFile</key><string>BIDSwiz.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -45,6 +57,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+plutil -insert CFBundleShortVersionString -string "$version" "$APP/Contents/Info.plist"
+plutil -insert CFBundleVersion -string "$build_number" "$APP/Contents/Info.plist"
 arch=$(uname -m)
 xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" \
   -parse-as-library -O -import-objc-header BIDSwiz/Shared/BIDSwiz-Bridging-Header.h \

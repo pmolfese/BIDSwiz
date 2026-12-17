@@ -80,7 +80,7 @@ enum NativeConfiguration {
             } else if description["sidecar_changes"] != nil { rule.blockedReasons.append("sidecar_changes must be an object.") }
             // Recover the native echo template from the acquisition labels used for
             // fieldmap and diffusion echoes in exported dcm2bids descriptions.
-            if ["fmap", "dwi"].contains(rule.output.datatype), rule.output.entities["echo"] == nil,
+            if rule.output.encodesEchoInAcquisition, rule.output.entities["echo"] == nil,
                let echo = rule.conditions.first(where: { $0.field == "EchoNumbers" && $0.operation == "equals" })?.value,
                let acq = rule.output.entities["acq"], acq == "echo" + echo || acq.hasSuffix("Echo" + echo) {
                 let base = String(acq.dropLast(4 + echo.count))

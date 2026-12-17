@@ -6,7 +6,6 @@
 //  may apply.
 
 import Foundation
-import CryptoKit
 import Darwin
 
 struct AssociationEntry: Identifiable {
@@ -39,7 +38,7 @@ enum NativeConversion {
             var entry = AssociationEntry(id: .recipe(recipe.id), name: recipe.name, groups: [])
             for study in workspace.studies {
                 let ids = Set(workspace.series.filter { $0.studyID == study.id }.map(\.id))
-                let local = records.filter { ids.contains($0.id) && $0.status == "Included" }
+                let local = records.filter { ids.contains($0.id) && $0.availableForAssociation }
                 let sources = local.filter { !Set($0.matchedRuleIDs).isDisjoint(with: recipe.sourceRuleIDs) }
                 let targets = local.filter { !Set($0.matchedRuleIDs).isDisjoint(with: recipe.targetRuleIDs) }
                 if targets.isEmpty { continue }
@@ -63,11 +62,6 @@ enum NativeConversion {
             }
         }
         return entries
-    }
-    static func resolvedAssociations(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment]) throws -> [ScanAssociation] {
-        let entries = associationEntries(workspace, config, records)
-        if let issue = entries.compactMap(\.issue).first { throw Engine.engineError(issue) }
-        return entries.flatMap(\.groups)
     }
     static func studyLabelIssues(_ workspace: ImportWorkspace, _ records: [SeriesAssessment]) -> [String: String] {
         let included = Set(records.filter { $0.status == "Included" }.map(\.id))
@@ -114,16 +108,42 @@ enum NativeConversion {
             let stem = record.previewStem
             if [".nii", ".nii.gz", ".json", ".bval", ".bvec"].contains(where: { fm.fileExists(atPath: output.appendingPathComponent(stem + $0).path) }) { throw Engine.engineError("An output appeared after planning. Refresh the output review to allocate a new run; nothing was overwritten.") }
         }
-        var groups = try resolvedAssociations(workspace, config, records)
+        return (output, try resolvedAssociations(workspace, config, records))
+    }
+    struct AssociationError: LocalizedError {
+        let members: Set<String>
+        let errorDescription: String?
+    }
+    static func resolvedAssociations(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment]) throws -> [ScanAssociation] {
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
-        for i in groups.indices {
-            guard !groups[i].sourceIDs.isEmpty, !groups[i].targetIDs.isEmpty else { throw Engine.engineError("An association needs source and target scans.") }
-            guard groups[i].sourceIDs.allSatisfy(included.contains) else { throw Engine.engineError("An association source is excluded or missing. Repair or remove the association.") }
-            groups[i].targetIDs = groups[i].targetIDs.filter(included.contains)
-            let all = groups[i].sourceIDs + groups[i].targetIDs
-            guard Set(all.compactMap { byID[$0]?.studyID }).count == 1 else { throw Engine.engineError("Association sources and targets must belong to the same study.") }
+        let statuses = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.status) })
+        var groups: [ScanAssociation] = []
+        for entry in associationEntries(workspace, config, records) {
+            if let issue = entry.issue {
+                throw AssociationError(members: entry.sourceIDs.union(entry.targetIDs), errorDescription: issue)
+            }
+            for var group in entry.groups {
+                let members = Set(group.sourceIDs + group.targetIDs)
+                func issue(_ text: String) -> AssociationError {
+                    AssociationError(members: members, errorDescription: "Association “\(group.name)”. " + text)
+                }
+                guard !group.sourceIDs.isEmpty, group.sourceIDs.allSatisfy({ statuses[$0] == "Included" }) else {
+                    throw issue("A B0FieldIdentifier source is excluded, missing, or needs review.")
+                }
+                guard !group.targetIDs.isEmpty else { throw issue("IntendedFor needs a target.") }
+                guard group.targetIDs.allSatisfy({ statuses[$0] != nil }) else {
+                    throw issue("An IntendedFor target is missing from this import.")
+                }
+                group.targetIDs.removeAll { statuses[$0] == "Excluded" }
+                if group.targetIDs.isEmpty { continue }
+                guard group.targetIDs.allSatisfy({ statuses[$0] == "Included" }) else { throw issue("An IntendedFor target needs review.") }
+                guard Set((group.sourceIDs + group.targetIDs).compactMap { byID[$0]?.studyID }).count == 1 else {
+                    throw issue("Association sources and targets must belong to the same study.")
+                }
+                groups.append(group)
+            }
         }
-        return (output, groups)
+        return groups
     }
     static func converterFraction(_ text: String) -> Double? {
         NativeRules.captures("(?:Progress:\\s*|<filter-progress>\\s*)([0-9]+(?:\\.[0-9]+)?)", text).last.flatMap(Double.init).map { min(1, max(0, $0)) }
@@ -200,56 +220,39 @@ enum NativeConversion {
             let count = try NativeNIfTIHeader.volumeCount(at: image)
             guard count == series.volumeCount else { throw Engine.engineError("Cached image dimensions changed. Reimport the scans.") }
             progress.report("Preparing BIDS files", context, ordinal, included.count, force: true)
-            let result = image.deletingLastPathComponent()
             let ext = image.pathExtension == "gz" ? ".nii.gz" : ".nii"
-            let sourceStem = String(image.lastPathComponent.dropLast(ext.count))
-            let sidecar = result.appendingPathComponent(sourceStem + ".json")
-            guard fm.fileExists(atPath: sidecar.path) else { throw Engine.engineError("dcm2niix did not produce a JSON sidecar; no files were published.") }
-            var meta = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: sidecar))
-            if let rule = config.rules.first(where: { $0.id == record.ruleID }) { meta.merge(rule.sidecarOverrides) { _, new in new } }
-            for key in ["B0FieldIdentifier", "B0FieldSource", "IntendedFor"] { meta.removeValue(forKey: key) }
+            let scanner = try BOLDTimingEvidence.sidecar(at: image)
+            let overrides = config.rules.first(where: { $0.id == record.ruleID })?.sidecarOverrides ?? [:]
+            var meta = assignment.datatype == "func" && assignment.suffix == "bold"
+                ? BOLDTimingEvidence.localMetadata(scanner, overrides: overrides)
+                : scanner.merging(overrides) { _, new in new }
             if assignment.entities["echo"] != nil {
                 guard case .number(let time) = meta["EchoTime"], time > 0 else { throw Engine.engineError("Echo-labeled images need a positive EchoTime in the sidecar.") }
             }
             if assignment.datatype == "func" {
                 meta["TaskName"] = .string(assignment.entities["task"]!)
-                if assignment.suffix == "bold", meta["RepetitionTime"] == nil && meta["VolumeTiming"] == nil { throw Engine.engineError("BOLD sidecar lacks RepetitionTime or VolumeTiming.") }
             }
-            if assignment.datatype == "fmap" {
-                let required = ["epi": ["PhaseEncodingDirection", "TotalReadoutTime"], "phasediff": ["EchoTime1", "EchoTime2"], "phase1": ["EchoTime"], "phase2": ["EchoTime"], "fieldmap": ["Units"]][assignment.suffix] ?? []
+            if assignment.datatype == "fmap", assignment.suffix == "epi" {
+                let required = ["PhaseEncodingDirection", "TotalReadoutTime"]
                 let missing = required.filter { meta[$0] == nil || meta[$0] == .null }
                 if !missing.isEmpty { throw Engine.engineError("Fieldmap sidecar is missing " + missing.joined(separator: ", ") + ". Supply verified metadata in the rule's sidecar overrides.") }
             }
             let relative = record.previewStem, destination = publish.appendingPathComponent(relative)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.copyItem(at: image, to: URL(fileURLWithPath: destination.path + ext))
-            if assignment.datatype == "dwi", assignment.suffix == "dwi" {
-                for gradientExtension in [".bval", ".bvec"] {
-                    let gradient = result.appendingPathComponent(sourceStem + gradientExtension)
-                    guard fm.fileExists(atPath: gradient.path) else { throw Engine.engineError("DWI series \(series.number) is missing \(gradientExtension) gradients.") }
-                    try fm.copyItem(at: gradient, to: URL(fileURLWithPath: destination.path + gradientExtension))
-                }
+            let stagedImage = URL(fileURLWithPath: destination.path + ext)
+            try fm.copyItem(at: image, to: stagedImage)
+            if GradientRole(assignment) != nil {
+                try GradientFiles(image: image).copy(to: stagedImage)
             }
             artifacts[record.id] = relative + ext; metadata[record.id] = meta
             progress.report("Series converted", context, ordinal + 1, included.count, force: true)
         }
         progress.report("Writing associations", "Finalizing sidecars and conversion report…", included.count, included.count, force: true)
-        func append(_ values: [JSONValue], key: String, id: String) {
-            if case .array(let previous) = metadata[id]?[key] { metadata[id]?[key] = .array(previous + values.filter { !previous.contains($0) }) }
-            else { metadata[id]?[key] = .array(values) }
+        let links = try FieldmapLinks(groups: groups, images: artifacts)
+        for record in included {
+            metadata[record.id]?.merge(links.generated[artifacts[record.id]!] ?? [:]) { _, selected in selected }
+            try writeJSON(metadata[record.id]!, publish.appendingPathComponent(record.previewStem + ".json"))
         }
-        let sessions = Dictionary(uniqueKeysWithValues: workspace.studies.map { ($0.id, $0.session) })
-        for group in groups where !group.targetIDs.isEmpty {
-            let session = sessions[byID[group.targetIDs[0]]!.studyID]!
-            let key = "b0" + SHA256.hash(data: Data(group.id.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-            let identifier = session.isEmpty ? key : key + "_ses-" + session
-            for source in group.sourceIDs {
-                append([.string(identifier)], key: "B0FieldIdentifier", id: source)
-                append(group.targetIDs.map { .string("bids::" + artifacts[$0]!) }, key: "IntendedFor", id: source)
-            }
-            for target in group.targetIDs { append([.string(identifier)], key: "B0FieldSource", id: target) }
-        }
-        for record in included { try writeJSON(metadata[record.id]!, publish.appendingPathComponent(record.previewStem + ".json")) }
         let physio = try NativePhysiology.write(NativePhysiology.targets(workspace, records), defaultTiming: config.enabledPhysiologyTiming, to: publish)
         let detected = workspace.physiology?.count ?? 0
         let exported = physio.filter { $0.hasSuffix("_physio.tsv.gz") }.count
@@ -273,6 +276,42 @@ enum NativeConversion {
         guard lock >= 0 else { throw Engine.engineError("Could not lock the output dataset: " + String(cString: strerror(errno))) }
         defer { close(lock) }
         _ = try preflight(workspace, config, records)
+        // Check the staged image and final sidecar against the destination as it
+        // exists under the publication lock, even if the import snapshot was valid.
+        var stagedLinks: [String: FieldmapLinks.Metadata] = [:]
+        for path in artifacts.values {
+            let image = publish.appendingPathComponent(path)
+            guard try image.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw Engine.engineError("Missing staged image for field-map link validation: " + path)
+            }
+            stagedLinks[path] = try BOLDTimingEvidence.sidecar(at: image)
+        }
+        let linkIssues = links.issues(local: stagedLinks, output: output.path)
+        if let path = linkIssues.keys.sorted().first { throw Engine.engineError(path + ": " + linkIssues[path]!) }
+        try GREFieldmaps.checkStaged(records: included, local: stagedLinks, output: output.path)
+        var gradients = DatasetGradients()
+        for record in included {
+            guard let role = GradientRole(record.output) else { continue }
+            let stagedImage = publish.appendingPathComponent(artifacts[record.id]!)
+            let volumes = try NativeNIfTIHeader.volumeCount(at: stagedImage)
+            let local = GradientFiles(image: stagedImage).evidence(volumes: volumes)
+            if local == .absent, case .valid = byID[record.id]?.gradients {
+                throw Engine.engineError(record.preview + ": Gradient files disappeared after import. Reimport the study.")
+            }
+            let effective = try gradients.effective(local: local, stem: record.previewStem, output: output.path, volumes: volumes)
+            if let issue = role.issue(effective) { throw Engine.engineError(record.preview + ": " + issue.title) }
+        }
+        var inheritance = InheritedBOLDTiming()
+        for record in included where record.output?.datatype == "func" && record.output?.suffix == "bold" {
+            let effective = try inheritance.effective(local: metadata[record.id]!, stem: record.previewStem, output: output.path)
+            let evidence = try NativeNIfTIHeader.withHeader(at: publish.appendingPathComponent(artifacts[record.id]!)) { header, _ in
+                header.timingEvidence(metadata: effective)
+            }
+            let sparse = config.rules.first(where: { $0.id == record.ruleID })?.sparseBOLD == true
+            if let issue = evidence.issue(metadata: effective, version: workspace.targetBIDSVersion, sparse: sparse), issue.blocking {
+                throw Engine.engineError(record.preview + ": " + issue.title)
+            }
+        }
         if !fm.fileExists(atPath: output.appendingPathComponent("dataset_description.json").path) {
             try writeJSON(["Name": config.name, "BIDSVersion": workspace.targetBIDSVersion, "DatasetType": "raw"], publish.appendingPathComponent("dataset_description.json"))
         }

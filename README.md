@@ -16,7 +16,9 @@ Turn a folder of MRI DICOMs into a BIDS dataset you can inspect before you write
 
 You’ll need **macOS 14 or later** and a local installation of **dcm2niix** for DICOM conversion. Unzip the download and open BIDSwiz.
 
-Drop a DICOM folder into **Import**. BIDSwiz finds dcm2niix on your PATH or in the usual Homebrew locations. If you keep it elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
+In BIDSwiz 0.2.0 and later, choose **BIDSwiz → Check for Updates…** to check GitHub for a newer release. Choose **Open Release Page** to download it.
+
+Drop a DICOM folder into **Import**. BIDSwiz looks for `dcm2niix` on the app’s PATH, then in the usual Homebrew locations. If neither search finds it, BIDSwiz looks for AFNI’s `dcm2niix_afni` on the app’s PATH. If you keep the converter elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 
 ### Build from source
 
@@ -95,7 +97,8 @@ Both external formats include an example command. Enable **Save a companion scri
 
 - All conversion happens on your Mac. The [workflow reference](docs/workflow-reference.md) covers cache cleanup, archive handling, scanner metadata, and de-identification considerations.
 - The app bundles MRI filename rules for **BIDS 1.11.2** and **1.10.0**. Choose the version in Settings. Use the full BIDS Validator separately when validating a dataset.
-- Run `./scripts/test-native.sh` from the checkout for the native regression suite, or add `--ui` for window and keyboard tests in a logged-in macOS session. The Xcode project also supports the **My Mac** target.
+- In Xcode, select the **BIDSwiz** scheme and **My Mac**, then press **⌘U** to test converter discovery, Review guidance, rule matching, run allocation, multi-echo naming, and automatic blip association. The suite also covers participant and session label validation, archive extraction, dcm2bids configuration generation, protocol save, reload and migration, physiology timing and assignment, NIfTI previews, diffusion gradients, BOLD timing, fieldmap links, and GRE fieldmaps. A smoke test also imports one synthetic MR series with dcm2niix. It skips when the converter is unavailable. To test a specific installation, set `BIDSWIZ_DCM2NIIX` to its executable path in the scheme’s test environment.
+- Run `./scripts/test-native.sh` from the checkout for the native regression suite, including real DICOM conversion when a converter is available. Add `--ui` for window and keyboard tests in a logged-in macOS session.
 - BIDSwiz’s original code carries P. Molfese’s NIH government-work notice. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Source layout

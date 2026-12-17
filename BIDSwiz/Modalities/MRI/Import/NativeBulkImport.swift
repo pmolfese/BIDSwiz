@@ -77,7 +77,8 @@ enum NativeBulkImport {
                 throw Engine.engineError("Could not identify the study or series for \(image.lastPathComponent). Reimport the original DICOMs and check their study and series identifiers.")
             }
             let study = String(parts[0])
-            let volumes = try NativeNIfTIHeader.volumeCount(at: image)
+            let timing = try NativeNIfTIHeader.withHeader(at: image) { header, _ in header.timingEvidence(metadata: meta) }
+            let volumes = timing.dimensions.count >= 4 ? timing.dimensions[3] : 1
             let suffix = String(parts[2].dropFirst("image".count)).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
             let description = headers["SeriesDescription"] ?? headers["ProtocolName"] ?? "Unnamed series"
             let filenameEcho = NativeRules.captures(#"(?:^|_)e([0-9]+)(?:_|$)"#, suffix).first.flatMap(Int.init)
@@ -87,9 +88,13 @@ enum NativeBulkImport {
                                   name: suffix.isEmpty ? description : "\(description) (\(suffix))",
                                   headers: headers, warnings: [], decision: "rule", reason: "",
                                   volumeCount: volumes, volumeEvidence: "NIfTI header volume count: \(volumes).",
-                                  convertedImage: image.path, sourceSeriesID: study + "/" + parts[1],
+                                  convertedImage: image.path, boldTiming: timing, sourceSeriesID: study + "/" + parts[1],
                                   multiEchoIndex: headers["EchoNumbers"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil },
                                   echoNumberFromFilename: inferredEcho == nil ? nil : true)
+            row.greMetadata = meta.filter { GREFieldmaps.keys.contains($0.key) }
+            row.fieldmapMetadata = meta.filter { FieldmapLinks.keys.contains($0.key) }
+            row.gradients = GradientFiles(image: image).evidence(volumes: volumes)
+            if let factor = string(meta["MultibandAccelerationFactor"]) { row.headers["MultibandAccelerationFactor"] = factor }
             row.suggestion = NativeRules.guess(row)
             workspace.series.append(row)
             if studies[study] == nil {

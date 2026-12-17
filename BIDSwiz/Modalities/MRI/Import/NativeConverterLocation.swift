@@ -26,14 +26,18 @@ struct NativeConverterLocation {
             // A missing explicit choice must be repaired, never silently replaced by another installation.
             return Self(path: NSString(string: override).expandingTildeInPath, source: "Selected executable")
         }
-        for directory in environmentPath.split(separator: ":").map(String.init) where directory.hasPrefix("/") {
-            let candidate = URL(fileURLWithPath: directory).appendingPathComponent("dcm2niix").path
-            if isExecutable(candidate) { return Self(path: candidate, source: "PATH") }
-        }
+        let pathDirectories = environmentPath.split(separator: ":").filter { $0.hasPrefix("/") }.map(String.init)
         // Finder launches often receive only the system PATH.
-        for directory in fallbackDirectories {
-            let candidate = URL(fileURLWithPath: directory).appendingPathComponent("dcm2niix").path
-            if isExecutable(candidate) { return Self(path: candidate, source: "Standard installation location") }
+        let searches = [
+            ("dcm2niix", pathDirectories, "PATH"),
+            ("dcm2niix", fallbackDirectories, "Standard installation location"),
+            ("dcm2niix_afni", pathDirectories, "AFNI on PATH")
+        ]
+        for (name, directories, source) in searches {
+            for directory in directories {
+                let candidate = URL(fileURLWithPath: directory).appendingPathComponent(name).path
+                if isExecutable(candidate) { return Self(path: candidate, source: source) }
+            }
         }
         return Self(path: "", source: "Not found")
     }

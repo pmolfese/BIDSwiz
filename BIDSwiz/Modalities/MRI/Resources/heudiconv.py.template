@@ -107,7 +107,7 @@ def select_images(stage):
             fixed = rule.get("echo")
             if fixed and number and int(fixed) != int(number):
                 raise ValueError(f"Rule echo disagrees with the converted echo for {Path(stem).name}")
-            echo = fixed or number
+            echo = None if dtype == "fmap" and suffix != "epi" else (fixed or number)
             if echo and not metadata.get("EchoTime", 0) > 0:
                 raise ValueError(f"Missing echo time for {Path(stem).name}")
             if echo and not fixed:

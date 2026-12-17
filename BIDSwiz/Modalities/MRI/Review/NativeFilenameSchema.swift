@@ -22,8 +22,9 @@ struct NativeFilenameSchema: Decodable {
     static let preferenceKey = "bidsVersion"
     static let versions = ["1.11.2", "1.10.0"]
     static let defaultVersion = versions[0]
+    private final class BundleMarker {}
     static let bundled: [String: Self] = Dictionary(uniqueKeysWithValues: versions.compactMap { version in
-        guard let url = Bundle.main.url(forResource: "bids-mri-" + version, withExtension: "json"),
+        guard let url = Bundle(for: BundleMarker.self).url(forResource: "bids-mri-" + version, withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let schema = try? JSONDecoder().decode(Self.self, from: data), schema.bidsVersion == version else { return nil }
         return (version, schema)
@@ -56,7 +57,7 @@ struct NativeFilenameSchema: Decodable {
             switch key {
             case "sub": detail = "Participant label assigned to this study."
             case "ses": detail = "Matches the session folder chosen for this study."
-            case "acq" where ["fmap", "dwi"].contains(output.datatype) && output.entities["echo"] != nil:
+            case "acq" where output.encodesEchoInAcquisition && output.entities["echo"] != nil:
                 let base = output.entities["acq"].map { "The acquisition label “\($0)” comes from \(origin). " } ?? ""
                 detail = base + "BIDSwiz encodes echo \(output.entities["echo"]!) here to distinguish images in this filename pattern."
             case "run" where requested.flatMap(Int.init) != Int(value):

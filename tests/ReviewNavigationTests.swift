@@ -342,7 +342,8 @@ import SwiftUI
             store.workspace.series = ["Short", String(repeating: "Long acquisition description ", count: 5)].enumerated().map { i, name in
                 DICOMSeries(id: String(i), studyID: "study", number: String(i + 1), name: name,
                             headers: ["ProtocolName": "rest", "SeriesDescription": name], warnings: [],
-                            decision: "rule", reason: "", volumeEvidence: "")
+                            decision: "rule", reason: "", volumeEvidence: "",
+                            boldTiming: BOLDTimingEvidence(dimensions: [1, 1, 1, 1], headerTRSeconds: 2, metadata: ["RepetitionTime": .number(2)]))
             }
             store.workspace.physiology = [PhysioRecording(acquisitionID: "0", channel: "cardiac",
                 file: URL(fileURLWithPath: "/example/ECG.1D"), originalName: "ECG.1D")]

@@ -31,6 +31,8 @@ enum NativeRules {
             entities["dir"] = directions.first!.uppercased()
             notes.append("dir is a filename label only; PhaseEncodingDirection must come from verified metadata.")
         }
+        let band = diffusionBand(series)
+        let gradientReference = band == "singleband" && series.reviewedGradients != .absent
         let fieldmap = has("\\b(fmap|fieldmap|field map|field mapping|blips?|topup|pepolar)\\b", text)
         let reverseEPI = !directions.isEmpty && has("\\b(se epi|spin echo|ep2d se)\\b", text)
         var type = "", suffix = "", reason = ""
@@ -41,11 +43,15 @@ enum NativeRules {
             else if reverseEPI || has("\\b(blips?|topup|pepolar|epi)\\b", text) { suffix = "epi" }
             else { notes.append("Choose the fieldmap subtype; a generic GRE/fieldmap label does not establish it.") }
             notes.append("Review source/target associations and required fieldmap metadata.")
-        } else if has("\\b(dwi|dti|diff|diffusion)(?=\\b|[0-9])", text) {
+        } else if (band != nil && series.reviewedGradients != .absent) || has("\\b(dwi|dti|diff|diffusion)(?=\\b|[0-9])", text) {
             if has("\\b(adc|fa|trace|tracew|tensor)\\b", text) || (series.headers["ImageType"] ?? "").contains("DERIVED") {
                 return AssignmentSuggestion(summary: "Derived diffusion image — review for exclusion", reason: "Diffusion naming with derived-image evidence.", notes: ["Inspect the image type before excluding vendor-derived maps from raw BIDS."], recommendedAction: "exclude")
             }
-            type = "dwi"; suffix = text.contains("sbref") ? "sbref" : "dwi"; reason = "DWI / DTI / diffusion naming"
+            type = "dwi"
+            let reference = has(#"\b(sb[- ]?ref|single[- ]?band (ref|reference))\b"#, text)
+            suffix = reference && !gradientReference ? "sbref" : "dwi"
+            reason = gradientReference ? "Single-band diffusion acquisition with gradient files" : "DWI / DTI / diffusion naming"
+            if gradientReference { entities["acq"] = "singleband" }
         } else if has("\\b(bold|fmrif?|rest|resting|t2starw?)(?=\\b|[0-9])|\\bt2\\*|\\bt2 star\\b", text) {
             type = "func"; suffix = text.contains("sbref") ? "sbref" : "bold"; reason = "BOLD / fMRI / resting-state or T2* naming"
             if let task = captures("\\btask[ _-]+([A-Za-z0-9]+)", raw).first { entities["task"] = task }
@@ -58,6 +64,35 @@ enum NativeRules {
         guard !type.isEmpty else { return nil }
         return AssignmentSuggestion(summary: type + "/" + (suffix.isEmpty ? "choose subtype" : suffix), reason: reason + " in ProtocolName or SeriesDescription: " + raw.trimmingCharacters(in: .whitespaces), notes: notes, output: BIDSAssignment(datatype: type, suffix: suffix, entities: entities))
     }
+    private static func diffusionBand(_ series: DICOMSeries) -> String? {
+        let text = [series.name, series.headers["SeriesDescription"], series.headers["ProtocolName"]].compactMap { $0 }
+            .joined(separator: " ").replacingOccurrences(of: "_", with: " ")
+        if has(#"\b(sbref|sb[- ]?ref|single[- ]?band)\b"#, text) { return "singleband" }
+        if (Double(series.headers["MultibandAccelerationFactor"] ?? "") ?? 0) > 1 ||
+            has(#"\b(multi[- ]?band|mb(?:[2-9]|[1-9][0-9]+)?(?:s[0-9]+)?)\b"#, text) { return "multiband" }
+        return nil
+    }
+
+    // Resolve labels before allocating runs. Explicit study labels take precedence.
+    private static func distinguishDiffusionBands(_ records: inout [SeriesAssessment], series: [DICOMSeries]) {
+        let indices = records.indices.filter { records[$0].status != "Excluded" && records[$0].output?.datatype == "dwi" && records[$0].output?.suffix == "dwi" }
+        for group in Dictionary(grouping: indices, by: { series[$0].studyID }).values {
+            let singles = group.filter { diffusionBand(series[$0]) == "singleband" && series[$0].reviewedGradients != .absent }
+            guard !singles.isEmpty else { continue }
+            let multis = group.filter { diffusionBand(series[$0]) == "multiband" }
+            for i in singles where records[i].output?.entities["acq"] == nil { records[i].output?.entities["acq"] = "singleband" }
+            for i in multis where records[i].output?.entities["acq"] == nil { records[i].output?.entities["acq"] = "multiband" }
+            let shared = Set(singles.compactMap { records[$0].output?.entities["acq"] }).intersection(multis.compactMap { records[$0].output?.entities["acq"] })
+            for i in singles + multis where shared.contains(records[i].output?.entities["acq"] ?? "") {
+                let issue = step("gradient-acq", "Single-band and multiband DWI use the same acquisition label.",
+                                 "Use distinct acq labels for the two diffusion acquisitions.", "acq", "Edit acquisition label")
+                records[i].reviewSteps?.append(issue)
+                records[i].issues.append(issue.title)
+                records[i].status = "Needs review"
+            }
+        }
+    }
+
     static func identifyEchoes(_ series: inout [DICOMSeries]) {
         let families = Dictionary(grouping: series.indices, by: { series[$0].acquisitionID })
         for family in families.values {
@@ -116,8 +151,8 @@ enum NativeRules {
         var output = template
         let rule = schema?.rule(for: output)
         for (key, value) in template.entities where value == "*" && entityOrder.contains(key) {
-            // Echo is represented by acq in the fieldmap and diffusion filename patterns.
-            let emittedKey = key == "echo" && ["fmap", "dwi"].contains(output.datatype) ? "acq" : key
+            // EPI field maps and diffusion scans encode echo in the acquisition label.
+            let emittedKey = key == "echo" && output.encodesEchoInAcquisition ? "acq" : key
             output.entities[key] = rule?.entities[emittedKey] != nil ? values[key] : nil
         }
         if output.datatype == "fmap", output.suffix == "epi", output.entities["dir"] == nil {
@@ -127,7 +162,7 @@ enum NativeRules {
            output.entities["part"] == nil, let component = values["part"], ["phase", "real", "imag"].contains(component) {
             output.entities["part"] = component
         }
-        if output.entities["echo"] == nil, let echo = series.multiEchoIndex { output.entities["echo"] = String(echo) }
+        if !GREFieldmaps.matches(output), output.entities["echo"] == nil, let echo = series.multiEchoIndex { output.entities["echo"] = String(echo) }
         return output
     }
 
@@ -150,7 +185,7 @@ enum NativeRules {
         var first = a.output, second = b.output
         first.entities.removeValue(forKey: "run")
         second.entities.removeValue(forKey: "run")
-        return a.action == b.action && first == second && a.minimumVolumes == b.minimumVolumes && a.sidecarOverrides == b.sidecarOverrides
+        return a.action == b.action && first == second && a.minimumVolumes == b.minimumVolumes && a.sidecarOverrides == b.sidecarOverrides && (a.sparseBOLD == true) == (b.sparseBOLD == true)
     }
     static func step(_ id: String, _ title: String, _ instruction: String, _ target: String, _ action: String, blocking: Bool = true) -> ReviewStep {
         ReviewStep(id: id, title: title, instruction: instruction, target: target, action: action, blocking: blocking)
@@ -192,7 +227,7 @@ enum NativeRules {
     }
     static func filenameEntities(_ output: BIDSAssignment) -> [String: String] {
         var entities = output.entities
-        if ["fmap", "dwi"].contains(output.datatype), let echo = entities.removeValue(forKey: "echo") {
+        if output.encodesEchoInAcquisition, let echo = entities.removeValue(forKey: "echo") {
             entities["acq"] = (entities["acq"].map { $0 + "Echo" } ?? "echo") + echo
         }
         return entities
@@ -204,7 +239,7 @@ enum NativeRules {
         for entity in order { if let value = entities[entity], !value.isEmpty { name += "_\(entity)-\(value)" } }
         return folder + "/" + output.datatype + "/" + name + "_" + output.suffix
     }
-    static func assess(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration) -> [SeriesAssessment] {
+    static func assess(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, checkImageMetadata: Bool = true) -> [SeriesAssessment] {
         let studies = Dictionary(uniqueKeysWithValues: workspace.studies.map { ($0.id, $0) })
         var records: [SeriesAssessment] = []
         let schema = workspace.filenameSchema
@@ -256,6 +291,7 @@ enum NativeRules {
             record.reviewSteps = steps; record.issues = steps.map(\.title)
             records.append(record)
         }
+        distinguishDiffusionBands(&records, series: workspace.series)
         distinguishComponentsAndDirections(&records, series: workspace.series, values: values)
         for index in records.indices {
             let series = workspace.series[index]
@@ -264,7 +300,55 @@ enum NativeRules {
                 records[index].preview = stem(study, output, order: schema?.entityOrder ?? entityOrder) + series.imageExtension
             }
         }
+        GREFieldmaps.allocate(&records, workspace: workspace)
         allocateRuns(&records, workspace: workspace, includeRecordings: config.enabledPhysiologyTiming != nil)
+        if checkImageMetadata {
+            var gradients = DatasetGradients()
+            for i in records.indices where records[i].status != "Excluded" {
+                guard let role = GradientRole(records[i].output) else { continue }
+                let series = workspace.series[i]
+                let local = series.reviewedGradients
+                let effective: GradientEvidence
+                do {
+                    effective = try gradients.effective(local: local, stem: records[i].previewStem, output: workspace.outputDirectory, volumes: series.volumeCount ?? 0)
+                } catch { effective = .invalid(error.localizedDescription) }
+                if let issue = role.issue(effective) {
+                    records[i].reviewSteps?.append(issue)
+                    records[i].issues.append(issue.title)
+                    records[i].status = "Needs review"
+                }
+            }
+
+            var inheritance = InheritedBOLDTiming()
+            for i in records.indices where records[i].status != "Excluded" && records[i].output?.datatype == "func" && records[i].output?.suffix == "bold" {
+                let series = workspace.series[i]
+                let rule = config.rules.first { $0.id == records[i].ruleID }
+                let issue: ReviewStep?
+                do {
+                    let evidence: BOLDTimingEvidence
+                    if let snapshot = series.boldTiming { evidence = snapshot }
+                    else {
+                        // Older import workspaces did not save typed timing or NIfTI units.
+                        let image = try series.cachedImageURL()
+                        let json = try BOLDTimingEvidence.sidecar(at: image)
+                        evidence = try NativeNIfTIHeader.withHeader(at: image) { header, _ in header.timingEvidence(metadata: json) }
+                    }
+                    let local = BOLDTimingEvidence.localMetadata(evidence.metadata, overrides: rule?.sidecarOverrides ?? [:])
+                    let effective = try inheritance.effective(local: local, stem: records[i].previewStem, output: workspace.outputDirectory)
+                    issue = evidence.issue(metadata: effective, version: workspace.targetBIDSVersion, sparse: rule?.sparseBOLD == true)
+                } catch {
+                    issue = step("bold-evidence", "Could not check BOLD timing. " + error.localizedDescription,
+                                 "Check the cached scan and destination sidecars, then refresh the review.", "evidence", "Inspect header evidence")
+                }
+                if let issue {
+                    records[i].reviewSteps?.append(issue)
+                    records[i].issues.append(issue.title)
+                    if issue.blocking { records[i].status = "Needs review" }
+                }
+            }
+            GREFieldmaps.review(&records, workspace: workspace, config: config)
+            FieldmapLinks.review(&records, workspace: workspace, config: config)
+        }
         return records
     }
     private static func distinguishComponentsAndDirections(_ records: inout [SeriesAssessment], series: [DICOMSeries],
@@ -378,7 +462,7 @@ enum NativeRules {
         var groups: [String: [Int]] = [:]
         var echoBases = Set<String>()
         for i in records.indices where records[i].status == "Included" && !records[i].preview.isEmpty {
-            guard var output = records[i].output, let series = byID[records[i].id], let study = studies[series.studyID] else { continue }
+            guard var output = records[i].output, !GREFieldmaps.matches(output), let series = byID[records[i].id], let study = studies[series.studyID] else { continue }
             output.entities.removeValue(forKey: "run")
             // Echo siblings reserve one run together even if individual echoes were excluded.
             if output.entities["echo"] != nil { output.entities["echo"] = "0" }

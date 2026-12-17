@@ -47,6 +47,19 @@ struct NativeNIfTIHeader {
         return try body(Self(bytes: data, little: little, dimensions: Array(dim[1...dim[0]])), file)
     }
 
+    func timingEvidence(metadata: [String: JSONValue]) -> BOLDTimingEvidence {
+        let scale: Double?
+        switch bytes[123] & 0x38 {
+        case 8: scale = 1
+        case 16: scale = 0.001
+        case 24: scale = 0.000001
+        default: scale = nil
+        }
+        let interval = float(92)
+        return BOLDTimingEvidence(dimensions: dimensions, headerTRSeconds: interval.isFinite ? scale.map { interval * $0 } : nil,
+                                  metadata: metadata.filter { BOLDTimingEvidence.keys.contains($0.key) })
+    }
+
     static func volumeCount(at url: URL) throws -> Int {
         try withHeader(at: url) { header, _ in header.dimensions.count >= 4 ? header.dimensions[3] : 1 }
     }

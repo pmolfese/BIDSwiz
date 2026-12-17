@@ -12,11 +12,9 @@ mkdir -p .build/module-cache
 cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json .build/
 xcrun swiftc -swift-version 5 -module-cache-path .build/module-cache -import-objc-header BIDSwiz/Shared/BIDSwiz-Bridging-Header.h \
   BIDSwiz/Shared/**/*.swift BIDSwiz/Modalities/**/*.swift \
-  tests/NativeEngineTests.swift \
+  BIDSwizTests/Fixtures/*.swift tests/NativeEngineTests.swift tests/BOLDTimingTests.swift tests/DiffusionGradientTests.swift tests/FieldmapLinkTests.swift tests/GREFieldmapTests.swift \
   -lz -o .build/native-engine-tests
 .build/native-engine-tests
-xcrun swiftc -swift-version 5 -module-cache-path .build/module-cache BIDSwiz/Modalities/MRI/Models.swift BIDSwiz/Modalities/MRI/Review/ReviewGuidance.swift tests/ReviewGuidanceTests.swift -o .build/review-guidance-tests
-.build/review-guidance-tests
 
 # Run the window-based regression check in a logged-in macOS session.
 if [[ ${1:-} == --ui ]]; then

@@ -16,7 +16,7 @@ struct AssociationsView: View {
     @State private var reusable = true
     @State private var selectedID: AssociationEntry.ID?
     var included: [DICOMSeries] {
-        let ids = Set(store.assessments.filter { $0.status == "Included" }.map(\.id))
+        let ids = Set(store.assessments.filter(\.availableForAssociation).map(\.id))
         return store.workspace.series.filter { ids.contains($0.id) }
     }
 

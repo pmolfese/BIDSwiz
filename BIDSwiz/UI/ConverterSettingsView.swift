@@ -94,7 +94,7 @@ struct ConverterSettingsView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
             }.id(refreshID)
-            Text("Automatic discovery checks the app’s PATH in order, then /opt/homebrew/bin and /usr/local/bin. Choose a custom executable if your shell uses a different PATH.")
+            Text("BIDSwiz looks for dcm2niix on the app’s PATH, then in /opt/homebrew/bin and /usr/local/bin. It checks the PATH for dcm2niix_afni last. Choose a custom executable if your shell uses a different PATH.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Check version", action: checkVersion).disabled(!location.isAvailable || checkingVersion)

@@ -119,6 +119,15 @@ struct SeriesInspector: View {
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
                                 }
                             }
+                            if let members = assessment?.greMembers {
+                                GroupBox("GRE field-map estimate") {
+                                    VStack(alignment: .leading) {
+                                        ForEach(members, id: \.self) { path in
+                                            Text((path as NSString).lastPathComponent).font(.caption).textSelection(.enabled)
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
                             if let steps = assessment?.reviewSteps, !steps.isEmpty {
                                 VStack(alignment: .leading, spacing: 10) {
                                     ForEach(steps) { step in
@@ -200,7 +209,9 @@ struct SeriesInspector: View {
             if assessment?.reviewSteps?.contains(where: { $0.target == "rules" && $0.blocking }) == true { target = "rules" }
             else if assessment?.reviewSteps?.contains(where: { $0.target == "override:run" }) == true { target = "override:run" }
         }
-        if target == "rules" {
+        if target == "associations" {
+            store.page = "Fieldmap associations"
+        } else if target == "rules" {
             ruleTab = .match
             withAnimation { proxy.scrollTo("rules", anchor: .center) }
             inspectorFocus = "rules"
@@ -208,6 +219,8 @@ struct SeriesInspector: View {
             ruleTab = .match
             evidenceExpanded = true
             withAnimation { proxy.scrollTo("evidence", anchor: .top) }
+        } else if target == "sidecars" {
+            ruleFocus = InspectorFocusRequest(target: target)
         } else if target.hasPrefix("override:") || series.override != nil || series.filenameLabels?[target] != nil || (rule?.action == "exclude" && series.decision == "include") {
             overrideTarget = target.replacingOccurrences(of: "override:", with: "")
             overrideOpen = true
@@ -494,8 +507,15 @@ struct RuleEditor: View {
         }.font(.caption).disabled(ReviewGuidance.entities.allSatisfy { draft.output.entities[$0] != nil })
         Text("Use * to take the filename label from each matched scan.").font(.caption).foregroundStyle(.secondary)
         AssignmentEditor(schema: store.workspace.filenameSchema, output: $draft.output, sourceSeries: sourceSeries, focusRequest: assignmentFocus, onFocus: onFocus)
+        if draft.output.datatype == "func", draft.output.suffix == "bold" {
+            Toggle("Sparse BOLD acquisition", isOn: Binding(get: { draft.sparseBOLD == true }, set: { draft.sparseBOLD = $0 ? true : nil }))
+                .onChange(of: draft.sparseBOLD) { _, _ in applyRule() }
+        }
         DisclosureGroup("Sidecar metadata overrides", isExpanded: $sidecarsExpanded) {
             Text("Verified JSON values added after conversion. Manage B0 references in Fieldmap associations.").font(.caption).foregroundStyle(.secondary)
+            if draft.output.datatype == "func", draft.output.suffix == "bold" {
+                Text("Set a timing key to null to remove its scanner value. Dataset-level timing can still be inherited.").font(.caption)
+            }
             TextField("Sidecar JSON", text: $sidecars, axis: .vertical)
                 .font(.system(.caption, design: .monospaced)).lineLimit(4...10).focused($controlFocus, equals: "sidecars")
         }.font(.caption).guidedField(controlFocus == "sidecars").id("rule-sidecars")

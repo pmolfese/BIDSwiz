@@ -18,7 +18,7 @@ enum NativeBlipAssociations {
     }
 
     static func match(_ workspace: ImportWorkspace, records: [SeriesAssessment], existing: [ScanAssociation], matchEchoes: Bool) -> [ScanAssociation] {
-        let included = Dictionary(uniqueKeysWithValues: records.filter { $0.status == "Included" }.map { ($0.id, $0) })
+        let included = Dictionary(uniqueKeysWithValues: records.filter(\.availableForAssociation).map { ($0.id, $0) })
         let reserved = Set(existing.flatMap { $0.targetIDs + $0.sourceIDs })
         let available = workspace.series.filter { !reserved.contains($0.id) }
         let sources = available.filter { row in

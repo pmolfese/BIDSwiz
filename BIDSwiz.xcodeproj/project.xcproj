@@ -11,7 +11,18 @@
     ],
   },
   "files": [
-    { "kind": "folder", "path": "BIDSwiz", "target-membership": [ "BIDSwiz" ] },
+    {
+      "kind": "group",
+      "path": "BIDSwiz",
+      "children": [
+        { "kind": "folder", "path": "App", "target-membership": [ "BIDSwiz" ] },
+        { "path": "Assets.xcassets", "target-membership": [ "BIDSwiz/resources" ] },
+        { "kind": "folder", "path": "Modalities", "target-membership": [ "BIDSwiz", "BIDSwizTests" ] },
+        { "kind": "folder", "path": "Shared", "target-membership": [ "BIDSwiz", "BIDSwizTests" ] },
+        { "kind": "folder", "path": "UI", "target-membership": [ "BIDSwiz" ] },
+      ],
+    },
+    { "kind": "folder", "path": "BIDSwizTests", "target-membership": [ "BIDSwizTests" ] },
     { "path": "LICENSE", "target-membership": [ "BIDSwiz/resources" ] },
     { "path": "THIRD_PARTY_NOTICES.md", "target-membership": [ "BIDSwiz/resources" ] },
     {
@@ -19,6 +30,7 @@
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/BIDSwiz.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/BIDSwizTests.xctest", "id": "779E635030D4685400FFFFFF", "type": "wrapper.cfbundle", "index": false },
       ],
     },
   ],
@@ -58,7 +70,7 @@
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "LM_SKIP_METADATA_EXTRACTION": "YES",
         "MACOSX_DEPLOYMENT_TARGET": "14.0",
-        "MARKETING_VERSION": "0.1.0",
+        "MARKETING_VERSION": "0.2.0",
         "OTHER_LDFLAGS": [
           "$(inherited)",
           "-lz",
@@ -76,6 +88,29 @@
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2,7",
+      },
+    }, {
+      "name": "BIDSwizTests",
+      "id": "779E634F30D4685400FFFFFF",
+      "product": "Products/BIDSwizTests.xctest",
+      "product-type": "bundle.unit-test",
+      "build-phases": [
+        "compile-sources",
+        "resources",
+      ],
+      "build-settings": {
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "MACOSX_DEPLOYMENT_TARGET": "14.0",
+        "OTHER_LDFLAGS": [
+          "$(inherited)",
+          "-lz",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "gov.nimh.nih.bidswiz.tests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "macosx",
+        "SUPPORTED_PLATFORMS": "macosx",
+        "SWIFT_OBJC_BRIDGING_HEADER": "BIDSwiz/Shared/BIDSwiz-Bridging-Header.h",
+        "SWIFT_VERSION": "5.0",
       },
     },
   ],

@@ -19,6 +19,7 @@ struct BIDSAssignment: Codable, Hashable {
     var datatype = "anat"
     var suffix = "T1w"
     var entities: [String: String] = [:]
+    var encodesEchoInAcquisition: Bool { datatype == "dwi" || (datatype == "fmap" && suffix == "epi") }
 }
 
 struct MappingRule: Codable, Identifiable, Equatable {
@@ -32,6 +33,7 @@ struct MappingRule: Codable, Identifiable, Equatable {
     var action = "include"
     var output = BIDSAssignment()
     var minimumVolumes: Int?
+    var sparseBOLD: Bool?
     var sidecarOverrides: [String: JSONValue] = [:]
     var blockedReasons: [String] = []
 }
@@ -103,6 +105,20 @@ struct ProtocolConfiguration: Codable {
     var matchBlipEchoes = true
 }
 
+/// Compact import evidence used by Review. Timing metadata stays in BIDS units.
+struct BOLDTimingEvidence: Codable {
+    let dimensions: [Int]
+    let headerTRSeconds: Double?
+    let metadata: [String: JSONValue]
+}
+
+/// Result of checking the converter's gradient pair against the imported NIfTI.
+enum GradientEvidence: Codable, Equatable {
+    case absent
+    case invalid(String)
+    case valid(hasLowB: Bool)
+}
+
 struct DICOMSeries: Codable, Identifiable {
     var id: String
     var studyID: String
@@ -119,6 +135,10 @@ struct DICOMSeries: Codable, Identifiable {
     var suggestion: AssignmentSuggestion?
     /// NIfTI produced by dcm2niix at import. Older workspaces may lack the cache path.
     var convertedImage: String?
+    var boldTiming: BOLDTimingEvidence?
+    var greMetadata: [String: JSONValue]?
+    var fieldmapMetadata: [String: JSONValue]?
+    var gradients: GradientEvidence?
     var sourceSeriesID: String?
     var multiEchoIndex: Int?
     var echoNumberFromFilename: Bool?
@@ -199,6 +219,13 @@ struct SeriesAssessment: Codable, Identifiable {
     var status: String
     var issues: [String]
     var matchedRuleIDs: [String]
+    /// Keep mapped scans available for repairing the very links that blocked them.
+    var availableForAssociation: Bool {
+        if status == "Included" { return true }
+        guard status == "Needs review", let blocking = reviewSteps?.filter(\.blocking), !blocking.isEmpty else { return false }
+        return blocking.allSatisfy { ["fieldmap-association", "fieldmap-links"].contains($0.id) }
+    }
+    var greMembers: [String]?
     var previewStem: String { String(preview.dropLast(preview.hasSuffix(".nii.gz") ? 7 : 4)) }
     var preview: String
     var ruleID: String?

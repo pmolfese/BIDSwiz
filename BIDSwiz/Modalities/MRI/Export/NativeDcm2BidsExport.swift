@@ -107,7 +107,7 @@ enum NativeDcm2BidsExport {
         if !forHeuristic, reusable.autoAssociateBlips != false,
            include.contains(where: { $0.output.datatype == "fmap" && $0.output.suffix == "epi" }),
            include.contains(where: { ["bold", "dwi", "sbref"].contains($0.output.suffix) }) {
-            let reviewed = NativeRules.assess(reusable, config)
+            let reviewed = NativeRules.assess(reusable, config, checkImageMetadata: false)
             automatic = NativeConversion.associationEntries(reusable, config, reviewed).flatMap { entry in
                 if case .automatic = entry.id { return entry.groups }
                 return []
@@ -123,11 +123,14 @@ enum NativeDcm2BidsExport {
             reusable.series[i].filenameLabels = nil
             reusable.series[i].decision = "rule"
         }
-        let plan = NativeRules.assess(reusable, config)
+        let plan = NativeRules.assess(reusable, config, checkImageMetadata: false)
         var descriptions: [Description] = []
         var groups: [String: [Int]] = [:]
         for rule in include {
             do {
+                if rule.sparseBOLD == true && rule.output.suffix == "bold" {
+                    throw Engine.engineError("The sparse BOLD timing check requires native BIDSwiz export.")
+                }
                 guard rule.minimumVolumes == nil else { throw Engine.engineError("The minimum-volume check requires a NIfTI header and cannot be expressed in a dcm2bids description.") }
                 guard !rule.conditions.isEmpty else { throw Engine.engineError("Add a matching criterion.") }
                 var base: [String: JSONValue] = [:]
@@ -163,6 +166,7 @@ enum NativeDcm2BidsExport {
                     throw Engine.engineError("Multiple rules match the same scan. Make the criteria distinct before exporting.")
                 }
                 var template = rule.output
+                if GREFieldmaps.matches(template), template.entities["echo"] == "*" { template.entities.removeValue(forKey: "echo") }
                 if template.entities["echo"] == "*", case .number(let echo) = base["EchoNumber"] {
                     template.entities["echo"] = String(Int(echo))
                 }
@@ -176,7 +180,7 @@ enum NativeDcm2BidsExport {
                     guard var output = plan[i].output else { throw Engine.engineError("Complete the assignment for \(row.name).") }
                     // dcm2bids allocates its own repeated-run numbers.
                     output.entities["run"] = NativeRules.resolve(rule.output, for: row, schema: workspace.filenameSchema).entities["run"]
-                    if let echo = row.multiEchoIndex, output.entities["echo"].flatMap(Int.init) != echo {
+                    if !GREFieldmaps.matches(output), let echo = row.multiEchoIndex, output.entities["echo"].flatMap(Int.init) != echo {
                         throw Engine.engineError("The filename echo disagrees with \(row.name).")
                     }
                     if runtimeEcho { output.entities.removeValue(forKey: "echo") }
