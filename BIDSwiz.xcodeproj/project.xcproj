@@ -12,6 +12,8 @@
   },
   "files": [
     { "kind": "folder", "path": "BIDSwiz", "target-membership": [ "BIDSwiz" ] },
+    { "path": "LICENSE", "target-membership": [ "BIDSwiz/resources" ] },
+    { "path": "THIRD_PARTY_NOTICES.md", "target-membership": [ "BIDSwiz/resources" ] },
     {
       "kind": "group",
       "name": "Products",
