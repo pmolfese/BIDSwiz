@@ -34,18 +34,18 @@ Drop a DICOM folder into **Import**. BIDSwiz finds dcm2niix on your PATH or in t
 
 </details>
 
-**Review what you acquired.** Each row shows a series, its volume count, and its inclusion status. In **Match scans**, one rule can pick up every echo of a resting-state run. In **Name files**, give the run a task label such as `rest`. BIDSwiz keeps the echoes distinct. Command-click several rows to edit their labels together, or press Delete to exclude them from export.
+**Review what you acquired.** Each row shows a series, its volume count, and its inclusion status. In **Match scans**, one rule can pick up every echo of a resting-state run. In **Name files**, give the run a task label such as `rest`. BIDSwiz keeps the echoes distinct. Choose **Exclude** in the rule to exclude matching scans. For a one-time exclusion, select one or more rows and right-click **Exclude series** or press Delete. The rows stay in the list.
 
 Click the **eye** beside a series to see the center of its first volume in three planes. It’s a quick way to check which scan you’re labeling.
 
 <img src="docs/images/scan-preview.png" width="550" alt="Native scan preview with three grayscale EPI center slices in the X, Y, and Z voxel directions">
 
-**Bring the recordings along.** The optional **Physiology** step picks up supported ECG and respiration files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Assign the BOLD run and check the sampling rate and start time. One recording can accompany all echoes of that run.
+**Bring the recordings along.** The optional **Physiology** step picks up supported GE ECG and respiration `.1D` files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Detected recordings are selected for export by default. Check the matched BOLD run and start time. BIDSwiz reads the rate from a BIDS sidecar or estimates it from the sample count and scan duration. You can override the rate and trim samples from either end. One recording can accompany all echoes of that run.
 
 <details>
 <summary>See the Physiology panel</summary>
 
-![Physiology panel with a recording drop area, editable timing, and cardiac and respiratory traces assigned to series 4](docs/images/physiology.png)
+![Physiology panel accepting GE .1D files and BIDS recordings, with front and back trimming and two series 4 recordings estimated at 50 Hz](docs/images/physiology.png)
 
 </details>
 
