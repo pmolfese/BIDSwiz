@@ -26,7 +26,7 @@ import SwiftUI
         Window("Batch conversion", id: "batch") { BatchView(queue: batch).frame(minWidth: 660, minHeight: 380) }
             .defaultSize(width: 780, height: 500)
         Settings {
-            ConverterSettingsView()
+            AppSettingsView()
         }
     }
 }

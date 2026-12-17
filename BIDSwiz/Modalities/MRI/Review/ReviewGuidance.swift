@@ -36,4 +36,11 @@ enum ReviewGuidance {
     static func headerValue(_ field: String, from series: DICOMSeries?) -> String? {
         series?.headers[field]
     }
+
+    static func headerMenuTitle(_ field: String, from series: DICOMSeries?) -> String {
+        guard let series else { return field }
+        guard let value = headerValue(field, from: series), !value.isEmpty else { return "\(field) — No value" }
+        let unit = ["EchoTime", "RepetitionTime"].contains(field) ? " ms" : ""
+        return "\(field) — \(value)\(unit)"
+    }
 }

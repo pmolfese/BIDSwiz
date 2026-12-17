@@ -23,9 +23,13 @@ struct AssociationsView: View {
     var body: some View {
         let entries = NativeConversion.associationEntries(store.workspace, store.config, store.assessments)
         let selected = entries.first { $0.id == selectedID }
+        let rulesBySeries = Dictionary(uniqueKeysWithValues: store.assessments.compactMap { record in
+            record.ruleID.map { (record.id, $0) }
+        })
+        let missingRules = reusable ? sources.union(targets).subtracting(rulesBySeries.keys) : []
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Associations").font(.largeTitle.bold())
+                Text("Fieldmap associations").font(.largeTitle.bold())
                 Toggle("Automatically associate matching blips and runs", isOn: Binding(
                     get: { store.workspace.autoAssociateBlips != false },
                     set: { store.workspace.autoAssociateBlips = $0 }
@@ -51,7 +55,7 @@ struct AssociationsView: View {
                     }
                     .frame(height: CGFloat(min(entries.count, 6)) * 28 + 36)
                     .onDeleteCommand {
-                        if store.page == "Associations", let selected { remove(selected) }
+                        if store.page == "Fieldmap associations", let selected { remove(selected) }
                     }
                 }
                 if let selected {
@@ -69,14 +73,22 @@ struct AssociationsView: View {
                     HStack { TextField("Association name", text: $name); Toggle("Save as protocol recipe", isOn: $reusable) }
                 }
                 HStack(alignment: .top, spacing: 16) {
-                    selection("Correction sources", draft: $sources, members: selected?.sourceIDs)
-                    selection("Target scans", draft: $targets, members: selected?.targetIDs)
+                    selection("Correction sources", draft: $sources, members: selected?.sourceIDs, missingRules: missingRules)
+                    selection("Target scans", draft: $targets, members: selected?.targetIDs, missingRules: missingRules)
                 }
                 if selected == nil {
                     HStack {
-                        Text(reusable ? "Apply these rules within each matching study." : "Link these scans in this import.").font(.caption).foregroundStyle(.secondary)
+                        if missingRules.isEmpty {
+                            Text(reusable ? "Apply these rules within each matching study." : "Link these scans in this import.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Create a matching rule in Review series for each marked scan, or turn off “Save as protocol recipe” to link these scans for this import.")
+                                .font(.callout)
+                        }
                         Spacer()
-                        Button("Add association") { add() }.buttonStyle(.borderedProminent).disabled(sources.isEmpty || targets.isEmpty)
+                        Button("Add association") { add(rulesBySeries: rulesBySeries) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(sources.isEmpty || targets.isEmpty || !missingRules.isEmpty)
                     }
                 }
             }.padding(24)
@@ -88,7 +100,7 @@ struct AssociationsView: View {
         store.removeAssociation(entry)
     }
 
-    private func selection(_ title: String, draft: Binding<Set<String>>, members: Set<String>?) -> some View {
+    private func selection(_ title: String, draft: Binding<Set<String>>, members: Set<String>?, missingRules: Set<String>) -> some View {
         let includedIDs = Set(included.map(\.id))
         let scans = store.workspace.series.filter { includedIDs.contains($0.id) || members?.contains($0.id) == true }
         return GroupBox(title) {
@@ -100,6 +112,10 @@ struct AssociationsView: View {
                         if let study = store.workspace.studies.first(where: { $0.id == series.studyID }) {
                             Text(["sub-" + study.participant, study.date].filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if members == nil && draft.wrappedValue.contains(series.id) && missingRules.contains(series.id) {
+                            Label("Needs a Review rule", systemImage: "exclamationmark.circle")
+                                .font(.caption).foregroundStyle(.orange)
                         }
                         if !includedIDs.contains(series.id) { Text("Outside included scans").font(.caption) }
                     }
@@ -128,15 +144,13 @@ struct AssociationsView: View {
         ids.map { id in store.config.rules.first { $0.id == id }?.name ?? "Missing rule" }.joined(separator: ", ")
     }
 
-    func add() {
+    private func add(rulesBySeries: [String: String]) {
         let selected = included.filter { sources.union(targets).contains($0.id) }
         guard Set(selected.map(\.studyID)).count == 1 else { store.error = "Select sources and targets from a single study to define this association."; return }
         if reusable {
-            let sourceRules = Set(store.assessments.filter { sources.contains($0.id) }.compactMap(\.ruleID))
-            let targetRules = Set(store.assessments.filter { targets.contains($0.id) }.compactMap(\.ruleID))
-            guard !sourceRules.isEmpty, sources.allSatisfy({ id in store.assessments.first { $0.id == id }?.ruleID != nil }), !targetRules.isEmpty, targets.allSatisfy({ id in store.assessments.first { $0.id == id }?.ruleID != nil }) else {
-                store.error = "Reusable associations require a matched rule for every selected source and target. Use a one-time association for scans with default assignments."; return
-            }
+            guard sources.union(targets).isSubset(of: rulesBySeries.keys) else { return }
+            let sourceRules = Set(sources.compactMap { rulesBySeries[$0] })
+            let targetRules = Set(targets.compactMap { rulesBySeries[$0] })
             store.config.associationRules.append(AssociationRecipe(name: name, sourceRuleIDs: sourceRules.sorted(), targetRuleIDs: targetRules.sorted()))
             store.dirty = true
         } else { store.workspace.associations.append(ScanAssociation(name: name, sourceIDs: sources.sorted(), targetIDs: targets.sorted())) }

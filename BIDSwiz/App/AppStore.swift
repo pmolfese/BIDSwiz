@@ -11,77 +11,6 @@ import AppKit
 import UniformTypeIdentifiers
 import Darwin
 
-@MainActor final class ConfigurationFormatPicker: NSObject {
-    let menu = NSPopUpButton()
-    let note = NSTextField(wrappingLabelWithString: "")
-    let script = NSButton(checkboxWithTitle: "Save a companion script", target: nil, action: nil)
-    let language = NSPopUpButton()
-    weak var panel: NSSavePanel?
-    enum Format: Int { case native, dcm2bids, heudiconv }
-    var format: Format { Format(rawValue: menu.indexOfSelectedItem) ?? .native }
-    var companion: ExternalCommand.ScriptLanguage? {
-        guard format != .native, script.state == .on else { return nil }
-        return language.indexOfSelectedItem == 0 ? .python : .zsh
-    }
-
-    init(panel: NSSavePanel) {
-        self.panel = panel
-        super.init()
-        menu.addItems(withTitles: ["BIDSwiz (.bidswiz.json)", "dcm2bids 3.x (.dcm2bids.json)", "HeuDiConv heuristic (.py)"])
-        menu.setAccessibilityLabel("Configuration format")
-        menu.target = self
-        menu.action = #selector(formatChanged)
-        language.addItems(withTitles: ["Python 3 (.py)", "zsh (.zsh)"])
-        language.setAccessibilityLabel("Companion script language")
-        script.target = self
-        script.action = #selector(scriptChanged)
-        let row = NSStackView(views: [NSTextField(labelWithString: "Format"), menu])
-        let scriptRow = NSStackView(views: [script, language])
-        let accessory = NSStackView(views: [row, scriptRow, note])
-        accessory.orientation = .vertical
-        accessory.alignment = .leading
-        accessory.spacing = 10
-        accessory.edgeInsets = NSEdgeInsets(top: 14, left: 24, bottom: 14, right: 24)
-        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        note.textColor = .secondaryLabelColor
-        note.preferredMaxLayoutWidth = 504
-        note.widthAnchor.constraint(equalToConstant: 504).isActive = true
-        accessory.widthAnchor.constraint(equalToConstant: 552).isActive = true
-        accessory.setFrameSize(NSSize(width: 552, height: 130))
-        panel.contentMinSize = NSSize(width: max(panel.contentMinSize.width, 580), height: panel.contentMinSize.height)
-        panel.accessoryView = accessory
-        formatChanged()
-    }
-
-    @objc private func scriptChanged() { language.isEnabled = script.state == .on }
-
-    @objc private func formatChanged() {
-        guard let panel else { return }
-        var stem = panel.nameFieldStringValue
-        for suffix in [".bidswiz.json", ".dcm2bids.json", ".json", ".bidswiz", ".dcm2bids", ".py"] where stem.lowercased().hasSuffix(suffix) {
-            stem.removeLast(suffix.count)
-            break
-        }
-        script.isHidden = format == .native
-        language.isHidden = format == .native
-        scriptChanged()
-        let suffix: String
-        switch format {
-        case .native:
-            suffix = ".bidswiz.json"
-            note.stringValue = "Saves the editable BIDSwiz protocol, including review settings and association recipes."
-        case .dcm2bids:
-            suffix = ".dcm2bids.json"
-            note.stringValue = "Exports include rules and blip links. The optional script gives each session its own B0 identifiers."
-        case .heudiconv:
-            suffix = ".py"
-            note.stringValue = "Exports include rules, saved recipes and automatic blip matching. The heuristic gives each session its own B0 identifiers."
-        }
-        panel.allowedContentTypes = format == .heudiconv ? [.pythonScript] : [.json]
-        panel.nameFieldStringValue = stem + suffix
-    }
-}
-
 final class ImportCache {
     let directory: URL
     private let terminationObserver: NSObjectProtocol
@@ -99,6 +28,40 @@ final class ImportCache {
     deinit {
         NotificationCenter.default.removeObserver(terminationObserver)
         NativeTemporaryFiles.releaseImport(directory)
+    }
+}
+
+@MainActor final class RecentProtocols: ObservableObject {
+    static let shared = RecentProtocols()
+    private let defaults: UserDefaults
+    @Published private(set) var paths: [String] {
+        didSet { defaults.set(paths, forKey: "configurations") }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        paths = defaults.stringArray(forKey: "configurations") ?? []
+    }
+
+    func remember(_ url: URL) {
+        paths = [url.path] + paths.filter { $0 != url.path }.prefix(11)
+    }
+
+    func remove(_ path: String) {
+        paths.removeAll { $0 == path }
+    }
+
+    func pruneMissing() async {
+        let candidates = paths
+        let missing = await Task.detached(priority: .utility) {
+            Set(candidates.filter { path in
+                guard access(path, F_OK) != 0, errno == ENOENT else { return false }
+                let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
+                return access(folder.path, X_OK) == 0
+            })
+        }.value
+        guard !Task.isCancelled, paths == candidates, !missing.isEmpty else { return }
+        paths.removeAll { missing.contains($0) }
     }
 }
 
@@ -128,7 +91,6 @@ final class ImportCache {
     @Published var message: String?
     @Published var dirty = false
     @Published var configurationURL = ""
-    @Published var recentConfigurations: [String] = UserDefaults.standard.stringArray(forKey: "configurations") ?? []
     @Published var showSettings = false
     @Published var showImportWarnings = false
     @Published var importWarnings: [String] = []
@@ -246,7 +208,11 @@ final class ImportCache {
         guard !busy, !urls.isEmpty else { return }
         guard let cache = importDirectory else { error = "Import the corresponding DICOM study first."; return }
         perform("attachPhysio", title: "Adding recordings…", extra: ["paths": urls.map(\.path), "cacheDirectory": cache.path]) { response in
-            if let workspace = response.workspace { self.workspace = workspace; self.page = "Physiology" }
+            if let workspace = response.workspace {
+                self.workspace = workspace
+                self.page = "Physiology"
+                self.refresh()
+            }
         }
     }
 
@@ -299,10 +265,15 @@ final class ImportCache {
 
     func setSelectedFilenameLabel(_ value: String?, for key: String) {
         guard !busy, selectedFilenameFields.contains(key) else { return }
+        setFilenameLabel(value, for: key, seriesIDs: selectedSeriesIDs)
+    }
+
+    func setFilenameLabel(_ value: String?, for key: String, seriesIDs: Set<String>) {
+        guard !busy, !seriesIDs.isEmpty else { return }
         if let value {
             guard NativeRules.validFilenameLabel(value, for: key) else { return }
         }
-        for index in workspace.series.indices where selectedSeriesIDs.contains(workspace.series[index].id) {
+        for index in workspace.series.indices where seriesIDs.contains(workspace.series[index].id) {
             var labels = workspace.series[index].filenameLabels ?? [:]
             labels[key] = value
             workspace.series[index].filenameLabels = labels.isEmpty ? nil : labels
@@ -310,8 +281,15 @@ final class ImportCache {
         refresh()
     }
     func applyRule(_ rule: MappingRule) {
-        if let index = config.rules.firstIndex(where: { $0.id == rule.id }) { config.rules[index] = rule }
-        else { config.rules.append(rule) }
+        var saved = rule
+        if let index = config.rules.firstIndex(where: { $0.id == rule.id }) {
+            let previous = config.rules[index]
+            saved.exportIDLabel = previous.exportIDLabel ?? previous.name
+            config.rules[index] = saved
+        } else {
+            saved.exportIDLabel = rule.exportIDLabel ?? rule.name
+            config.rules.append(saved)
+        }
         dirty = true; refresh()
     }
     func impact(_ rule: MappingRule) -> Int {
@@ -356,7 +334,7 @@ final class ImportCache {
                 self.dirty = !(response.notices ?? []).isEmpty
                 self.importWarnings = response.notices ?? []
                 self.showImportWarnings = !self.importWarnings.isEmpty
-                self.remember(url)
+                RecentProtocols.shared.remember(url)
                 if self.workspace.outputDirectory.isEmpty { self.workspace.outputDirectory = NSString(string: config.defaultOutputDirectory).expandingTildeInPath }
                 self.refresh()
             }
@@ -373,30 +351,24 @@ final class ImportCache {
         guard allowDiscardConfig() else { return }
         config = ProtocolConfiguration(); configurationURL = ""; dirty = false; refresh()
     }
-    func remember(_ url: URL) {
-        recentConfigurations.removeAll { $0 == url.path }; recentConfigurations.insert(url.path, at: 0)
-        recentConfigurations = Array(recentConfigurations.prefix(12))
-        UserDefaults.standard.set(recentConfigurations, forKey: "configurations")
-    }
-    func saveConfiguration() {
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = config.name + ".bidswiz.json"
+    func saveConfiguration(_ format: ConfigurationFormat) {
+        let panel = NSSavePanel()
         if !configurationURL.isEmpty { panel.directoryURL = URL(fileURLWithPath: configurationURL).deletingLastPathComponent() }
-        let format = ConfigurationFormatPicker(panel: panel)
+        let options = ConfigurationSaveOptions(panel: panel, format: format, name: config.name)
         present(panel) { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                switch format.format {
+                switch format {
                 case .dcm2bids:
                     let external = try NativeDcm2BidsExport.make(self.config, workspace: self.workspace)
-                    try ExternalCommand.dcm2bids.save(external.encoded(), to: url, companion: format.companion)
+                    try ExternalCommand.dcm2bids.save(external.encoded(), to: url, companion: options.companion)
                 case .heudiconv:
                     let heuristic = try NativeHeuDiConvExport.make(self.config, workspace: self.workspace)
-                    try ExternalCommand.heudiconv.save(Data(heuristic.utf8), to: url, companion: format.companion)
+                    try ExternalCommand.heudiconv.save(Data(heuristic.utf8), to: url, companion: options.companion)
                 case .native:
                     let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                     try encoder.encode(self.config).write(to: url, options: .atomic)
-                    self.configurationURL = url.path; self.dirty = false; self.remember(url)
+                    self.configurationURL = url.path; self.dirty = false; RecentProtocols.shared.remember(url)
                 }
             } catch { self.error = error.localizedDescription }
         }

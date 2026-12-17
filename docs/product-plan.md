@@ -34,6 +34,18 @@ Incomplete acquisition handling uses evidence, not a universal “complete” cl
 
 Synthetic example: series 03 has 42 estimated volumes and series 04 has 240. These were invented design fixtures, not measurements or evidence of an interruption. Label the condition “Below configured minimum”; show the observed value, estimator, minimum, configuration name/revision, and rule. A shorter scan may be intentional. In this example, both match the rest protocol. The short scan is held for review; excluding it for this import leaves the complete repeat eligible and does not alter future matching. The included repeat becomes run-01 under the proposed “number included acquisitions chronologically” policy. Freeze numbering at approval and preview conflicts against existing datasets.
 
+#### Future work — MRI default exclusions
+
+Store named default exclusions in **Preferences → MRI → Default exclusions**, where users can edit, disable, or remove them. Defaults apply across MRI imports on that installation. Shared protocols carry their own explicit rules.
+
+1. In **Review series**, clicking **Exclude** applies to the current selection for this import. Choose **Exclude similar scans…** from its menu to create a default using the selected series as an example.
+2. Prefill the condition with the series’ actual `SeriesDescription`. For example, a user reviewing `3Plane Loc SSFSE` could choose **contains** and enter `3Plane Loc`. Highlight matching rows as the condition changes so the user can check its scope before choosing **Save as MRI default**.
+3. Keep matching rows visible with a decision such as **Excluded · 3-plane localizer**. Show the matched condition in the inspector and offer **Include for this import**. If the user includes a scan that still needs a BIDS assignment, guide them through the remaining Review fields.
+
+**Proposed precedence, pending confirmation.** Apply the user’s decision for this import first, followed by explicit protocol rules, MRI defaults, and finally the app’s suggestion. Under this proposal, a QA protocol can explicitly include a localizer that the user usually excludes. Conflicting explicit protocol rules still go to Review. Confirm whether an explicit protocol inclusion should override a default exclusion before designing the panel.
+
+Batch should list active defaults before the run starts and apply the same precedence as interactive Review. The conversion report should identify each series excluded by a default and the named condition it matched.
+
 ### 3. Reusable rules
 
 Each named rule contains:
@@ -69,9 +81,9 @@ Use a verified local participant mapping first, configured extraction rules seco
 
 Reserve suggestions across studies in a batch, detect reimports via input identities, and check existing and reserved labels again immediately before publishing. Never infer whether someone is a new participant from acquisition order alone. An output-directory change invalidates dataset-derived suggestions and requires rechecking. In the prototype, directory inventories are synthetic; editing an arbitrary path yields “not inspected,” not a claimed next label.
 
-### 4. Associations
+### 4. Fieldmap associations
 
-Use **Associations** as the tab label. Treat an association as a typed, named group of sources and targets, with readable scan names and acquisition context. Start with reversed phase-encoding EPI pairs and GRE magnitude/phase families. Show missing members, incompatible metadata, excluded targets, and multiple candidate groups.
+Use **Fieldmap associations** as the tab label. Treat an association as a typed, named group of sources and targets, with readable scan names and acquisition context. Start with reversed phase-encoding EPI pairs and GRE magnitude/phase families. Show missing members, incompatible metadata, excluded targets, and multiple candidate groups.
 
 Relationship types must not all serialize to the same JSON key. The first release models B0 distortion correction (including reverse phase-encoding EPI and GRE sources), and reference-image pairing. Multipart diffusion grouping is another useful MRI extension. BIDS supports B0 estimation intent on appropriate imaging files outside `fmap/`; the folder alone does not determine a source’s role. SBRef pairing uses appropriate entities and reference naming in our application model, without inventing a generic BIDS link field. Multipart DWI uses `MultipartID`. [BIDS MRI specification](https://bids-specification.readthedocs.io/en/stable/modality-specific-files/magnetic-resonance-imaging-data.html).
 

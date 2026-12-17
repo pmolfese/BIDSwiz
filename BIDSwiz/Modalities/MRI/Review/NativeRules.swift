@@ -19,7 +19,8 @@ enum NativeRules {
     }
     static func label(_ value: String) -> Bool { has("^[A-Za-z0-9]+$", value) }
     static func validFilenameLabel(_ value: String, for key: String) -> Bool {
-        label(value) && (key != "part" || ["mag", "phase", "real", "imag"].contains(value))
+        if key == "run" { return value.utf8.allSatisfy { (48...57).contains($0) } && (Int(value) ?? 0) > 0 }
+        return label(value) && (key != "part" || ["mag", "phase", "real", "imag"].contains(value))
     }
     static func guess(_ series: DICOMSeries) -> AssignmentSuggestion? {
         let raw = (series.headers["ProtocolName"] ?? "") + " " + (series.headers["SeriesDescription"] ?? series.name)
@@ -263,7 +264,7 @@ enum NativeRules {
                 records[index].preview = stem(study, output, order: schema?.entityOrder ?? entityOrder) + series.imageExtension
             }
         }
-        allocateRuns(&records, workspace: workspace)
+        allocateRuns(&records, workspace: workspace, includeRecordings: config.enabledPhysiologyTiming != nil)
         return records
     }
     private static func distinguishComponentsAndDirections(_ records: inout [SeriesAssessment], series: [DICOMSeries],
@@ -297,61 +298,127 @@ enum NativeRules {
         }
     }
 
+    /// A recording uses the BOLD filename entities common to its echoes and parts.
+    /// A less specific recording also matches images with additional entities.
+    private struct RecordingScope: Hashable {
+        let directory: String
+        let labels: Set<Substring>
+
+        init(_ path: String) {
+            directory = (path as NSString).deletingLastPathComponent
+            labels = Set((path as NSString).lastPathComponent.split(separator: "_").filter {
+                !$0.hasPrefix("echo-") && !$0.hasPrefix("part-") && !$0.hasPrefix("run-")
+            })
+        }
+
+        func matches(_ other: Self) -> Bool {
+            directory == other.directory && labels.isSubset(of: other.labels)
+        }
+    }
+
+    private static func runPools(bases: [String], recordingScopes: Set<RecordingScope>) -> [Set<String>] {
+        // Merge image groups whenever the same recording could describe both.
+        // Groups connected by overlapping recordings share one set of reserved runs.
+        var pools = bases.map { Set([$0]) }
+        guard !recordingScopes.isEmpty else { return pools }
+        let scopes = bases.map { ($0, RecordingScope($0)) }
+        for scope in recordingScopes {
+            let matches = Set(scopes.compactMap { scope.matches($0.1) ? $0.0 : nil })
+            var merged = matches
+            pools.removeAll { pool in
+                guard !matches.isDisjoint(with: pool) else { return false }
+                merged.formUnion(pool)
+                return true
+            }
+            pools.append(merged)
+        }
+        return pools
+    }
+
+    private static func reservedRuns(in root: URL, bases: Set<String>, echoBases: Set<String>,
+                                     recordingScopes: Set<RecordingScope>) -> Set<Int> {
+        guard let base = bases.first else { return [] }
+        var used = Set<Int>()
+        let directory = (base as NSString).deletingLastPathComponent
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(directory).path)) ?? []
+        let patterns = bases.map { base in
+            let template = (base as NSString).lastPathComponent
+            var pattern = NSRegularExpression.escapedPattern(for: template)
+                .replacingOccurrences(of: "_echo-0_", with: "_echo-[0-9]+_")
+            if let acquisition = template.split(separator: "_").first(where: { $0.hasPrefix("acq-") }),
+               (acquisition.hasSuffix("Echo0") || acquisition == "acq-echo0"),
+               echoBases.contains(base) {
+                pattern = pattern.replacingOccurrences(of: String(acquisition) + "_", with: String(acquisition.dropLast()) + "[0-9]+_")
+            }
+            return "^" + pattern + "$"
+        }
+        for name in names {
+            guard let ext = [".nii.gz", ".nii", ".json", ".bval", ".bvec"].first(where: name.hasSuffix) else { continue }
+            let fileStem = String(name.dropLast(ext.count))
+            let noRun = fileStem.replacingOccurrences(of: "_run-[0-9]+(?=_)", with: "", options: .regularExpression)
+            let imageMatch = patterns.contains { noRun.range(of: $0, options: .regularExpression) != nil }
+            if !imageMatch {
+                guard !recordingScopes.isEmpty else { continue }
+                let scope = RecordingScope(directory + "/" + noRun)
+                guard recordingScopes.contains(where: { $0.matches(scope) }) else { continue }
+            }
+            used.insert(captures("_run-([0-9]+)(?=_)", fileStem).first.flatMap(Int.init) ?? 1)
+        }
+        return used
+    }
+
     /// Reserve explicit run preferences, then allocate unused numbers in series
     /// order. Existing NIfTI, sidecar, and gradient files all reserve their run.
-    static func allocateRuns(_ records: inout [SeriesAssessment], workspace: ImportWorkspace) {
+    private static func allocateRuns(_ records: inout [SeriesAssessment], workspace: ImportWorkspace, includeRecordings: Bool) {
         let order = workspace.filenameSchema?.entityOrder ?? entityOrder
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
         let studies = Dictionary(uniqueKeysWithValues: workspace.studies.map { ($0.id, $0) })
+        let linked = includeRecordings ? Set((workspace.physiology ?? []).map(\.acquisitionID)) : []
+        var recordingScopes = Set<RecordingScope>()
         var groups: [String: [Int]] = [:]
+        var echoBases = Set<String>()
         for i in records.indices where records[i].status == "Included" && !records[i].preview.isEmpty {
             guard var output = records[i].output, let series = byID[records[i].id], let study = studies[series.studyID] else { continue }
             output.entities.removeValue(forKey: "run")
             // Echo siblings reserve one run together even if individual echoes were excluded.
             if output.entities["echo"] != nil { output.entities["echo"] = "0" }
-            groups[stem(study, output, order: order), default: []].append(i)
+            let base = stem(study, output, order: order)
+            groups[base, default: []].append(i)
+            if output.entities["echo"] != nil { echoBases.insert(base) }
+            if output.suffix == "bold", linked.contains(series.acquisitionID) {
+                recordingScopes.insert(RecordingScope(base))
+            }
         }
         let root = URL(fileURLWithPath: NSString(string: workspace.outputDirectory).expandingTildeInPath)
-        for (base, indices) in groups {
+        for pool in runPools(bases: Array(groups.keys), recordingScopes: recordingScopes) {
+            let indices = pool.flatMap { groups[$0]! }
             let ordered = indices.sorted {
                 let a = byID[records[$0].id]!, b = byID[records[$1].id]!
                 return (Int(a.number) ?? 0, a.id) < (Int(b.number) ?? 0, b.id)
             }
-            let location = root.appendingPathComponent(base)
-            let template = location.lastPathComponent
-            // Reserve runs across every existing echo, including echoes omitted in this import.
-            var pattern = NSRegularExpression.escapedPattern(for: template)
-            if records[ordered[0]].output?.entities["echo"] != nil {
-                pattern = pattern.replacingOccurrences(of: "_echo-0_", with: "_echo-[0-9]+_")
-                if let acquisition = template.split(separator: "_").first(where: { $0.hasPrefix("acq-") }),
-                   acquisition.hasSuffix("Echo0") || acquisition == "acq-echo0" {
-                    pattern = pattern.replacingOccurrences(of: String(acquisition) + "_", with: String(acquisition.dropLast()) + "[0-9]+_")
-                }
-            }
-            var used: Set<Int> = [], existing = false
-            if !workspace.outputDirectory.isEmpty {
-                for name in (try? FileManager.default.contentsOfDirectory(atPath: location.deletingLastPathComponent().path)) ?? [] {
-                    guard let ext = [".nii.gz", ".nii", ".json", ".bval", ".bvec"].first(where: name.hasSuffix) else { continue }
-                    let fileStem = String(name.dropLast(ext.count))
-                    let noRun = fileStem.replacingOccurrences(of: "_run-[0-9]+(?=_)", with: "", options: .regularExpression)
-                    guard noRun.range(of: "^" + pattern + "$", options: .regularExpression) != nil else { continue }
-                    existing = true
-                    if let value = captures("_run-([0-9]+)(?=_)", fileStem).first.flatMap(Int.init) { used.insert(value) }
-                    else { used.insert(1) } // Reserve the unnumbered acquisition as the first run.
-                }
-            }
+            let activeScopes = Set(pool.map(RecordingScope.init)).intersection(recordingScopes)
+            var used = workspace.outputDirectory.isEmpty ? [] : reservedRuns(in: root, bases: pool,
+                echoBases: echoBases, recordingScopes: activeScopes)
+            let existing = !used.isEmpty
             let preferred = Set(ordered.compactMap { records[$0].output?.entities["run"].flatMap(Int.init) })
             let acquisitions = Dictionary(grouping: ordered) { index in
                 let row = byID[records[index].id]!
-                return records[index].output?.entities["echo"] == nil ? row.id : row.acquisitionID
+                let entities = records[index].output?.entities
+                return entities?["echo"] != nil || pool.count > 1
+                    ? row.acquisitionID : row.id
             }
             for siblings in acquisitions.values.sorted(by: { lhs, rhs in
                 let a = byID[records[lhs[0]].id]!, b = byID[records[rhs[0]].id]!
                 return (Int(a.number) ?? 0, a.id) < (Int(b.number) ?? 0, b.id)
             }) {
-                let echoLabels = siblings.compactMap { records[$0].output?.entities["echo"].flatMap(Int.init) }
+                let images = siblings.map { index in
+                    var output = records[index].output!
+                    output.entities.removeValue(forKey: "run")
+                    if let echo = output.entities["echo"].flatMap(Int.init) { output.entities["echo"] = String(echo) }
+                    return output
+                }
                 let requestedRuns = Set(siblings.compactMap { records[$0].output?.entities["run"].flatMap(Int.init) })
-                if Set(echoLabels).count != echoLabels.count || requestedRuns.count > 1 {
+                if Set(images).count != images.count || requestedRuns.count > 1 {
                     for index in siblings {
                         let issue = step("echo-family", "Conflicting names within this echo set.", "Use distinct echo or part labels and a common run number.", "echo", "Review echo assignment")
                         records[index].status = "Needs review"

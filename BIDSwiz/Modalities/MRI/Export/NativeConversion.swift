@@ -49,7 +49,7 @@ enum NativeConversion {
                         Set(scans.compactMap(\.multiEchoIndex)).count == scans.count)
                 })
                 if !validSources {
-                    entry.issue = "The recipe “\(recipe.name)” needs one source acquisition per source rule in each matching study. Check missing or repeated sources in Associations."
+                    entry.issue = "The recipe “\(recipe.name)” needs one source acquisition per source rule in each matching study. Check missing or repeated sources in Fieldmap associations."
                 }
                 entry.groups.append(ScanAssociation(id: recipe.id + "/" + study.id, name: recipe.name, sourceIDs: sources.map(\.id), targetIDs: targets.map(\.id)))
             }

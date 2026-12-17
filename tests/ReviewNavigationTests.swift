@@ -10,6 +10,27 @@ import AppKit
 import SwiftUI
 
 @main struct ReviewNavigationTests {
+    @MainActor static func checkRecentProtocols() async throws {
+        let id = UUID().uuidString
+        let defaults = UserDefaults(suiteName: id)!
+        defer { defaults.removePersistentDomain(forName: id) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let saved = folder.appendingPathComponent("saved.json")
+        try Data("{}".utf8).write(to: saved)
+        let unavailable = folder.appendingPathComponent("offline/study.json")
+        defaults.set([saved.path, folder.appendingPathComponent("deleted.json").path, unavailable.path], forKey: "configurations")
+        let recent = RecentProtocols(defaults: defaults)
+        await recent.pruneMissing()
+        precondition(recent.paths == [saved.path, unavailable.path])
+        recent.remove(saved.path)
+        precondition(RecentProtocols(defaults: defaults).paths == [unavailable.path])
+        precondition(FileManager.default.fileExists(atPath: saved.path))
+        recent.remember(saved)
+        precondition(RecentProtocols(defaults: defaults).paths == [saved.path, unavailable.path])
+    }
+
     @MainActor static func main() throws {
         if CommandLine.arguments.count > 1 {
             if CommandLine.arguments[1] == "--cache-lifecycle" { try CacheLifecycleTests.run() }
@@ -21,7 +42,11 @@ import SwiftUI
         let queue = BatchQueue()
         queue.protocolURL = URL(fileURLWithPath: "/example.bidswiz.json")
         queue.output = URL(fileURLWithPath: "/bids")
-        queue.rows = [.init(input: URL(fileURLWithPath: "/one")), .init(input: URL(fileURLWithPath: "/two"))]
+        let folder = URL(fileURLWithPath: "/one", isDirectory: true)
+        let archive = URL(fileURLWithPath: "/two.zip")
+        queue.addInputs([folder, archive, folder])
+        queue.addInputs([archive])
+        precondition(queue.rows.map(\.input) == [folder, archive])
         precondition(!queue.ready)
         queue.rows[0].participant = "001"; queue.rows[1].participant = "001"
         precondition(!queue.ready)
@@ -30,7 +55,7 @@ import SwiftUI
         let store = AppStore()
         for i in 0..<16 {
             store.workspace.series.append(DICOMSeries(id: String(i), studyID: "study", number: String(i),
-                name: "Synthetic", headers: ["SeriesDescription": "Synthetic"], warnings: [],
+                name: "Synthetic", headers: ["SeriesDescription": "Synthetic", "RepetitionTime": "500"], warnings: [],
                 decision: i == 0 ? "exclude" : "rule", reason: "", volumeEvidence: ""))
         }
         store.config.rules = [MappingRule(name: "Original rule", conditions: [MatchCondition(value: "Synthetic")])]
@@ -59,6 +84,7 @@ import SwiftUI
             return nil
         }
         Task { @MainActor in
+            try! await checkRecentProtocols()
             await settle()
             @MainActor func navigate(_ digit: String, _ page: String) async {
                 let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
@@ -70,7 +96,7 @@ import SwiftUI
                 precondition(store.page == page, "Command-\(digit) should navigate to \(page)")
             }
             await navigate("4", "Output")
-            await navigate("3", "Associations")
+            await navigate("3", "Fieldmap associations")
             defaults.set(true, forKey: preference)
             await settle()
             await navigate("3", "Physiology")
@@ -86,7 +112,7 @@ import SwiftUI
             precondition(store.page == "Review series")
             store.revealPhysiology()
             await settle()
-            for (digit, page) in [("5", "Output"), ("4", "Associations"), ("3", "Physiology"), ("2", "Review series"), ("1", "Import")] {
+            for (digit, page) in [("5", "Output"), ("4", "Fieldmap associations"), ("3", "Physiology"), ("2", "Review series"), ("1", "Import")] {
                 await navigate(digit, page)
             }
             store.page = "Review series"
@@ -101,6 +127,24 @@ import SwiftUI
                 let criterion: NSTextField? = firstView(in: host) { $0.placeholderString == "Header value" }
                 precondition((criterion == nil) == (index == 1), "Only Match scans shows header conditions")
             }
+            let header: NSPopUpButton = firstView(in: host) { $0.accessibilityLabel() == "Match header" }!
+            precondition(header.selectedItem?.representedObject as? String == "SeriesDescription")
+            let timingItem = header.itemArray.first { $0.representedObject as? String == "RepetitionTime" }!
+            let title = timingItem.attributedTitle!
+            precondition(title.string == "RepetitionTime — 500 ms")
+            let fieldFont = title.attribute(.font, at: 0, effectiveRange: nil) as! NSFont
+            let valueFont = title.attribute(.font, at: title.length - 1, effectiveRange: nil) as! NSFont
+            precondition(fieldFont.pointSize > valueFont.pointSize)
+            header.select(timingItem)
+            header.sendAction(header.action!, to: header.target)
+            await settle()
+            precondition(header.title == "RepetitionTime")
+            let valueField: NSTextField = firstView(in: host) { $0.placeholderString == "Header value" }!
+            precondition(valueField.stringValue == "500", "Timing conditions use the raw value without the display unit")
+            header.selectItem(at: header.indexOfItem(withRepresentedObject: "SeriesDescription"))
+            header.sendAction(header.action!, to: header.target)
+            await settle()
+            precondition(valueField.stringValue == "Synthetic")
             let table: NSTableView = firstView(in: host) { $0.numberOfRows == 16 }!
             @MainActor func chooseRecommendation(_ title: String) async {
                 let picker: NSSegmentedControl = firstView(in: host) {
@@ -142,7 +186,7 @@ import SwiftUI
             window.makeFirstResponder(name)
             name.stringValue = "Unfinished edit"
             NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: name)
-            for page in ["Import", "Associations", "Output", "Import"] {
+            for page in ["Import", "Fieldmap associations", "Output", "Import"] {
                 store.page = page
                 await settle()
                 store.page = "Review series"
@@ -198,7 +242,7 @@ import SwiftUI
             }
             store.workspace.associations = [ScanAssociation(name: "Manual", sourceIDs: ["11"], targetIDs: ["12"])]
             store.config.associationRules = [AssociationRecipe(name: "Unmatched recipe", sourceRuleIDs: ["unused"], targetRuleIDs: ["unused"])]
-            store.page = "Associations"
+            store.page = "Fieldmap associations"
             await settle()
             let links: NSTableView = firstView(in: host) { $0.numberOfRows == 4 }!
             @MainActor func entries() -> [AssociationEntry] {
@@ -221,38 +265,36 @@ import SwiftUI
             }
             store.page = "Output"
             await settle()
-            store.page = "Associations"
+            store.page = "Fieldmap associations"
             await settle()
             let exported = try! NativeConversion.resolvedAssociations(store.workspace, store.config, store.assessments)
             precondition(exported.count == 1 && exported[0].sourceIDs == ["1"] && exported[0].targetIDs == ["2"])
             precondition(store.workspace.series.map(\.decision) == decisions && store.dirty)
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = "Rest protocol.bidswiz.json"
-            let format = ConfigurationFormatPicker(panel: panel)
-            panel.beginSheetModal(for: window) { _ in }
-            await settle()
-            precondition(format.script.isHidden && format.script.state == .off)
-            format.menu.selectItem(at: 1)
-            format.menu.sendAction(format.menu.action!, to: format.menu.target)
-            precondition(!format.script.isHidden && format.script.state == .off && format.format == .dcm2bids && panel.nameFieldStringValue == "Rest protocol.dcm2bids.json")
-            await settle()
-            precondition(panel.frame.width >= 550 && panel.accessoryView!.bounds.width >= 550,
-                         "The presented save sheet must fit the padded controls")
-            precondition(format.companion == nil && !format.language.isEnabled)
-            format.script.performClick(nil)
-            precondition(format.companion == .python && format.language.isEnabled)
-            format.language.selectItem(at: 1)
-            precondition(format.companion == .zsh)
-            precondition(panel.accessoryView!.fittingSize.width >= 550)
-            format.menu.selectItem(at: 2)
-            format.menu.sendAction(format.menu.action!, to: format.menu.target)
-            precondition(format.format == .heudiconv && panel.nameFieldStringValue == "Rest protocol.py")
-            precondition(panel.allowedContentTypes.first?.preferredFilenameExtension == "py")
-            format.menu.selectItem(at: 0)
-            format.menu.sendAction(format.menu.action!, to: format.menu.target)
-            precondition(format.companion == nil && format.language.isHidden && format.format == .native && panel.nameFieldStringValue == "Rest protocol.bidswiz.json")
-            panel.cancel(nil)
-            await settle()
+            // Choose the format before presenting the sheet. AppKit must use the displayed
+            // filename for the destination as well, including when the protocol name has dots.
+            for (format, suffix) in [(ConfigurationFormat.native, ".bidswiz.json"), (.dcm2bids, ".dcm2bids.json"), (.heudiconv, ".py")] {
+                let panel = NSSavePanel()
+                panel.directoryURL = FileManager.default.temporaryDirectory
+                panel.isExtensionHidden = true
+                let options = ConfigurationSaveOptions(panel: panel, format: format, name: "Pilot.v2.bidswiz.json")
+                panel.beginSheetModal(for: window) { _ in }
+                await settle()
+                precondition(!panel.isExtensionHidden && panel.nameFieldStringValue == "Pilot.v2" + suffix)
+                precondition(panel.url?.lastPathComponent == panel.nameFieldStringValue)
+                precondition(panel.allowedContentTypes.first?.preferredFilenameExtension == (format == .heudiconv ? "py" : "json"))
+                precondition(options.companion == nil)
+                if format == .native {
+                    precondition(panel.accessoryView == nil)
+                } else {
+                    precondition(!options.language.isEnabled && panel.accessoryView!.bounds.width >= 550)
+                    options.script.performClick(nil)
+                    precondition(options.language.isEnabled && options.companion == .python)
+                    options.language.selectItem(at: 1)
+                    precondition(options.companion == .zsh)
+                }
+                panel.cancel(nil)
+                await settle()
+            }
             store.workspace.series = [DICOMSeries(id: "fresh", studyID: "study", number: "1", name: "Synthetic",
                 headers: ["SeriesDescription": "Synthetic"], warnings: [], decision: "rule",
                 reason: "", volumeEvidence: "")]
@@ -295,6 +337,53 @@ import SwiftUI
             await settle()
             precondition(store.assessments.allSatisfy { $0.output?.entities["dir"] == "jneg" && $0.ruleID == fmap.id })
             print("Passed review navigation, association membership, keyboard deletion, and bulk filename checks.")
+            store.config.rules = [MappingRule(name: "Rest", conditions: [MatchCondition(field: "ProtocolName", value: "rest")],
+                output: BIDSAssignment(datatype: "func", suffix: "bold", entities: ["task": "rest"]))]
+            store.workspace.series = ["Short", String(repeating: "Long acquisition description ", count: 5)].enumerated().map { i, name in
+                DICOMSeries(id: String(i), studyID: "study", number: String(i + 1), name: name,
+                            headers: ["ProtocolName": "rest", "SeriesDescription": name], warnings: [],
+                            decision: "rule", reason: "", volumeEvidence: "")
+            }
+            store.workspace.physiology = [PhysioRecording(acquisitionID: "0", channel: "cardiac",
+                file: URL(fileURLWithPath: "/example/ECG.1D"), originalName: "ECG.1D")]
+            store.assessments = NativeRules.assess(store.workspace, store.config)
+            store.revealPhysiology()
+            await settle()
+            let physiologyHost = NSHostingView(rootView: PhysiologyView(store: store))
+            window.contentView = physiologyHost
+            for width in [1120, 1440] {
+                window.setContentSize(NSSize(width: width, height: 850))
+                await settle()
+                let list: NSTableView = firstView(in: physiologyHost) { $0.numberOfRows >= 2 }!
+                @MainActor func labelFieldBounds() -> NSRect {
+                    let field: NSTextField = firstView(in: physiologyHost) { $0.placeholderString == "Automatic" }!
+                    return field.convert(field.bounds, to: physiologyHost)
+                }
+                let initialBounds = labelFieldBounds()
+                for row in [list.numberOfRows - 1, list.numberOfRows - 2] {
+                    list.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    await settle()
+                    precondition(list.selectedRow == row)
+                    let bounds = labelFieldBounds()
+                    let available = physiologyHost.bounds.width - list.convert(list.bounds, to: physiologyHost).maxX
+                    precondition(available >= physiologyHost.bounds.width * 0.54 &&
+                                 abs(bounds.minX - initialBounds.minX) <= 1 && abs(bounds.width - initialBounds.width) <= 1,
+                                 "Selecting a run must preserve the inspector width at either window size")
+                    precondition(bounds.maxX <= physiologyHost.bounds.width && bounds.width > available * 0.45,
+                                 "The editable field fills the available inspector and stays inside the pane")
+                }
+            }
+            print("Passed physiology inspector width checks while alternating acquisitions and resizing the window.")
+            let original = try! NativeDcm2BidsExport.make(store.config, workspace: store.workspace)
+            var renamed = store.config.rules[0]
+            renamed.name = "Updated display label"
+            store.applyRule(renamed)
+            await settle()
+            let reloaded = try! NativeConfiguration.load(JSONEncoder().encode(store.config)).config!
+            let updated = try! NativeDcm2BidsExport.make(reloaded, workspace: store.workspace)
+            precondition(reloaded.rules[0].name == renamed.name &&
+                         original.descriptions.compactMap(\.id) == updated.descriptions.compactMap(\.id),
+                         "Renaming a Review rule and reopening its protocol preserves dcm2bids references")
             defaults.set(previous, forKey: preference)
             app.terminate(nil)
         }

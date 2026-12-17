@@ -8,6 +8,45 @@
 import SwiftUI
 import AppKit
 
+enum SettingsTab: String {
+    case general, protocols
+    static let preferenceKey = "settingsTab"
+}
+
+struct AppSettingsView: View {
+    @AppStorage(SettingsTab.preferenceKey) private var tab = SettingsTab.general
+    @ObservedObject private var recentProtocols = RecentProtocols.shared
+
+    var body: some View {
+        TabView(selection: $tab) {
+            ConverterSettingsView()
+                .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Removing a protocol from the menu keeps its file on disk.").font(.callout)
+                if recentProtocols.paths.isEmpty {
+                    ContentUnavailableView("No saved protocols", systemImage: "list.bullet")
+                } else {
+                    List(recentProtocols.paths, id: \.self) { path in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(URL(fileURLWithPath: path).lastPathComponent)
+                                Text(path).font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle).help(path)
+                            }
+                            Spacer()
+                            Button("Remove from Menu") { recentProtocols.remove(path) }
+                                .accessibilityLabel("Remove " + path + " from menu")
+                        }.padding(.vertical, 3)
+                    }
+                }
+            }
+            .padding(20).frame(width: 560, height: 350)
+            .task { await recentProtocols.pruneMissing() }
+            .tabItem { Label("Saved Protocols", systemImage: "list.bullet") }.tag(SettingsTab.protocols)
+        }
+    }
+}
+
 struct ConverterSettingsView: View {
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
@@ -107,6 +146,8 @@ struct ConverterSettingsView: View {
 }
 
 struct ConverterSummaryView: View {
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage(SettingsTab.preferenceKey) private var settingsTab = SettingsTab.general
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
     private var location: NativeConverterLocation { .resolve(override: executableOverride) }
     var body: some View {
@@ -117,7 +158,10 @@ struct ConverterSummaryView: View {
                     .font(.caption).foregroundStyle(location.isAvailable ? Color.secondary : Color.orange).textSelection(.enabled)
             }
             Spacer()
-            SettingsLink { Text("Settings…") }
+            Button("Settings…") {
+                settingsTab = .general
+                openSettings()
+            }
         }
     }
 }

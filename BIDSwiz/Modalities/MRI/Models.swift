@@ -24,6 +24,8 @@ struct BIDSAssignment: Codable, Hashable {
 struct MappingRule: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var name = "New rule"
+    /// Original rule label used for reusable dcm2bids references across display-name edits.
+    var exportIDLabel: String?
     var conditions: [MatchCondition] = []
     /// Older protocols omit this flag and match all conditions.
     var matchAnyCondition: Bool?
@@ -57,14 +59,35 @@ struct PhysioTiming: Codable {
 }
 
 struct PhysioRecording: Codable, Identifiable {
-    var acquisitionID: String
+    struct OnsetTrigger: Codable, Equatable {
+        let sample: Int
+        let frequency: Double
+    }
+
+    var acquisitionID: String {
+        didSet {
+            if acquisitionID != oldValue, onsetTrigger != nil { timing?.start = nil }
+        }
+    }
     let channel: String
     let file: URL
     let originalName: String
-    var timing: PhysioTiming?
+    var timing: PhysioTiming? {
+        didSet {
+            if timing?.start != oldValue?.start { onsetTrigger = nil }
+        }
+    }
     var metadata: [String: JSONValue]?
     var sampleCount: Int?
+    private(set) var onsetTrigger: OnsetTrigger? = nil
     var id: String { file.lastPathComponent }
+
+    mutating func applyOnset(_ seconds: Double?, trigger: OnsetTrigger?) {
+        var settings = timing ?? PhysioTiming()
+        settings.start = seconds
+        timing = settings
+        onsetTrigger = trigger
+    }
 }
 
 struct ProtocolConfiguration: Codable {

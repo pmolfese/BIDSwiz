@@ -22,7 +22,7 @@ for points in 16 32 128 256 512; do
   cp "BIDSwiz/Assets.xcassets/AppIcon.appiconset/icon-$((points * 2)).png" "$stage/AppIcon.iconset/icon_${points}x${points}@2x.png"
 done
 iconutil --convert icns "$stage/AppIcon.iconset" --output "$APP/Contents/Resources/BIDSwiz.icns"
-cp BIDSwiz/Resources/heudiconv.py.template BIDSwiz/Resources/bids-mri-*.json "$APP/Contents/Resources/"
+cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json "$APP/Contents/Resources/"
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -42,8 +42,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 arch=$(uname -m)
 xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" \
-  -parse-as-library -O -import-objc-header BIDSwiz/Native/BIDSwiz-Bridging-Header.h \
-  BIDSwiz/*.swift -lz -o "$APP/Contents/MacOS/BIDSwiz"
+  -parse-as-library -O -import-objc-header BIDSwiz/Shared/BIDSwiz-Bridging-Header.h \
+  BIDSwiz/**/*.swift -lz -o "$APP/Contents/MacOS/BIDSwiz"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 # Replace the previous app only after compilation and signature verification.

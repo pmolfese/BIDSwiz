@@ -96,11 +96,65 @@ enum NativePhysiology {
         workspace.physiology = recordings.sorted { $0.originalName < $1.originalName }
     }
 
+    enum RecordingIssue: String, CaseIterable {
+        case duplicate = "Duplicate recording filename"
+        case rate = "Sampling rate needed"
+        case start = "Start offset needed"
+        case trim = "Invalid trim counts"
+
+        func message(for target: Target) -> String {
+            let name = target.recording.originalName
+            switch self {
+            case .duplicate: return "Two recordings would write " + (target.stem as NSString).lastPathComponent + ".tsv.gz. Reassign or remove the duplicate."
+            case .rate: return "Enter a verified sampling rate in Hz for " + name + "."
+            case .start: return "Enter the start offset in seconds for " + name + ", relative to the first saved BOLD volume."
+            case .trim: return "Trim counts must be nonnegative and leave at least one sample in " + name + "."
+            }
+        }
+    }
+
+    struct OnsetSuggestion: Equatable {
+        enum Source: Equatable { case sidecar, protocolDefault, pairedChannel(String) }
+        let seconds: Double
+        let source: Source
+    }
+
     struct Target {
         let recording: PhysioRecording
         let stem: String
-        let ambiguous: Bool
+        let inconsistentLabels: Bool
+        let conflictingAcquisitionIDs: Set<String>
+        var ambiguous: Bool { inconsistentLabels || !conflictingAcquisitionIDs.isEmpty }
         let duration: Double?
+
+        private var sidecarStart: Double? {
+            guard case .number(let value) = recording.metadata?["StartTime"], value.isFinite else { return nil }
+            return value
+        }
+
+        func onsetSuggestion(_ defaults: PhysioTiming, recordings: [PhysioRecording]) -> OnsetSuggestion? {
+            if let seconds = sidecarStart { return OnsetSuggestion(seconds: seconds, source: .sidecar) }
+            if let seconds = defaults.start, seconds.isFinite { return OnsetSuggestion(seconds: seconds, source: .protocolDefault) }
+            // GE channel files from the same capture differ only in the ECG/Resp prefix.
+            // Their filename timestamp identifies the pair, not the time of the first sample.
+            func capture(_ name: String) -> Substring? {
+                guard NativePhysiology.isWaveform(URL(fileURLWithPath: name)) else { return nil }
+                return name.split(separator: "_", maxSplits: 1).last
+            }
+            guard !recording.acquisitionID.isEmpty, let key = capture(recording.originalName) else { return nil }
+            let peers = recordings.filter {
+                $0.acquisitionID == recording.acquisitionID && $0.channel != recording.channel && capture($0.originalName) == key
+            }
+            guard peers.count == 1, let peer = peers.first, let seconds = peer.timing?.start, seconds.isFinite else { return nil }
+            return OnsetSuggestion(seconds: seconds, source: .pairedChannel(peer.channel.capitalized))
+        }
+
+        func onsetAtTrigger(sample: Int, frequency: Double) -> Double? {
+            guard sample >= 1, sample <= recording.sampleCount ?? Int.max,
+                  frequency.isFinite, frequency > 0 else { return nil }
+            let seconds = Double(1 - sample) / frequency
+            return seconds.isFinite ? seconds : nil
+        }
 
         var estimatedFrequency: Double? {
             guard let count = recording.sampleCount, count > 0, let duration else { return nil }
@@ -113,13 +167,27 @@ enum NativePhysiology {
 
         func settings(_ defaults: PhysioTiming) -> PhysioTiming {
             let local = recording.timing
-            var metadataHz: Double?, metadataStart: Double?
+            var metadataHz: Double?
             if case .number(let hz) = recording.metadata?["SamplingFrequency"] { metadataHz = hz }
-            if case .number(let offset) = recording.metadata?["StartTime"] { metadataStart = offset }
             return PhysioTiming(frequency: local?.frequency ?? metadataHz ?? defaults.frequency ?? estimatedFrequency,
-                                start: local?.start ?? metadataStart ?? defaults.start,
+                                start: local?.start ?? sidecarStart ?? defaults.start,
                                 trimFront: local?.trimFront ?? defaults.trimFront ?? 0,
                                 trimBack: local?.trimBack ?? defaults.trimBack ?? 0)
+        }
+
+        func recordingIssues(_ defaults: PhysioTiming, duplicate: Bool) -> [RecordingIssue] {
+            var issues: [RecordingIssue] = duplicate ? [.duplicate] : []
+            let timing = settings(defaults)
+            if !(timing.frequency.map { $0.isFinite && $0 > 0 } ?? false) {
+                issues.append(.rate)
+            }
+            if timing.start?.isFinite != true {
+                issues.append(.start)
+            }
+            if let count = recording.sampleCount, timing.keptSamples(count) == nil {
+                issues.append(.trim)
+            }
+            return issues
         }
     }
 
@@ -144,15 +212,17 @@ enum NativePhysiology {
             // BIDS inheritance can also attach a less-specific recording to a second acquisition.
             let labels = Set(URL(fileURLWithPath: stem).lastPathComponent.split(separator: "_"))
             let directory = (stem as NSString).deletingLastPathComponent
-            let ambiguous = stems.count != 1 || runs.contains { family, names in
-                family != recording.acquisitionID && names.contains {
+            let conflicts = runs.compactMap { family, names -> String? in
+                let matches = family != recording.acquisitionID && names.contains {
                     ($0 as NSString).deletingLastPathComponent == directory &&
                     labels.isSubset(of: Set(URL(fileURLWithPath: $0).lastPathComponent.split(separator: "_")))
                 }
+                return matches ? family : nil
             }
             let lengths = durations[recording.acquisitionID] ?? []
             return Target(recording: recording, stem: stem + "_recording-" + recording.channel + "_physio",
-                          ambiguous: ambiguous, duration: lengths.count == 1 ? lengths.first ?? nil : nil)
+                          inconsistentLabels: stems.count != 1, conflictingAcquisitionIDs: Set(conflicts),
+                          duration: lengths.count == 1 ? lengths.first ?? nil : nil)
         }
     }
 
@@ -161,13 +231,14 @@ enum NativePhysiology {
         if recordings.contains(where: { $0.acquisitionID.isEmpty }) { return "Choose a BOLD acquisition for each recording in Physiology, or remove the unassigned recordings." }
         var stems = Set<String>()
         for target in targets(workspace, records) {
-            if target.ambiguous { return "Use distinct acq or run labels in Review series for the BOLD acquisitions sharing a physiology filename." }
-            if !stems.insert(target.stem).inserted { return "Two recordings share an output filename. Check their assignments in Physiology." }
-            let settings = target.settings(timing)
-            if !settings.valid { return "Enter the verified sampling frequency and start time for " + target.recording.originalName }
-            if let count = target.recording.sampleCount, settings.keptSamples(count) == nil {
-                return "Trim counts must be nonnegative and leave at least one sample in " + target.recording.originalName
+            if target.inconsistentLabels { return "The echoes or parts linked to " + target.recording.originalName + " have different BOLD labels. Review this acquisition in Physiology." }
+            if !target.conflictingAcquisitionIDs.isEmpty {
+                let ids = target.conflictingAcquisitionIDs.union([target.recording.acquisitionID])
+                var seen = Set<String>()
+                let names = workspace.series.filter { ids.contains($0.acquisitionID) && seen.insert($0.acquisitionID).inserted }.map { "Series " + $0.number }
+                return names.formatted(.list(type: .and)) + " match the same physiology filename. Set their run numbers or acquisition labels in Physiology."
             }
+            if let issue = target.recordingIssues(timing, duplicate: !stems.insert(target.stem).inserted).first { return issue.message(for: target) }
         }
         return nil
     }

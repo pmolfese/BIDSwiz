@@ -6,6 +6,7 @@
 //  may apply.
 
 import SwiftUI
+import AppKit
 
 struct BulkFilenameInspector: View {
     @ObservedObject var store: AppStore
@@ -336,6 +337,57 @@ struct RuleSectionPicker: View {
     }
 }
 
+private struct MatchHeaderPicker: NSViewRepresentable {
+    @Binding var field: String
+    let series: DICOMSeries?
+
+    final class Coordinator: NSObject {
+        var selection: Binding<String>
+        init(_ selection: Binding<String>) { self.selection = selection }
+
+        @objc func selectField(_ sender: NSPopUpButton) {
+            if let field = sender.selectedItem?.representedObject as? String {
+                selection.wrappedValue = field
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($field) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        if let cell = button.cell as? NSPopUpButtonCell {
+            cell.usesItemFromMenu = false
+            cell.menuItem = NSMenuItem()
+        }
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.selectField)
+        button.setAccessibilityLabel("Match header")
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for key in NativeBulkImport.indexedFields {
+            button.addItem(withTitle: key)
+            button.lastItem?.representedObject = key
+        }
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.selection = $field
+        button.isEnabled = context.environment.isEnabled
+        for item in button.itemArray {
+            guard let key = item.representedObject as? String else { continue }
+            let title = ReviewGuidance.headerMenuTitle(key, from: series)
+            let styled = NSMutableAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)])
+            styled.addAttribute(.font, value: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+                                range: NSRange(location: 0, length: (key as NSString).length))
+            item.attributedTitle = styled
+            item.setAccessibilityLabel(title)
+        }
+        button.selectItem(at: button.indexOfItem(withRepresentedObject: field))
+        (button.cell as? NSPopUpButtonCell)?.menuItem?.title = field
+    }
+}
+
 struct RuleEditor: View {
     @ObservedObject var store: AppStore
     enum Section { case match, naming }
@@ -361,7 +413,11 @@ struct RuleEditor: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Rule name", text: $draft.name).focused($controlFocus, equals: "name").id("rule-name")
+            LabeledContent("Rule name") {
+                TextField("Rule name", text: $draft.name).labelsHidden().focused($controlFocus, equals: "name")
+            }
+            .help("This name identifies the rule in the protocol. The header conditions determine which scans match.")
+            .id("rule-name")
             if section == .match { matchingFields }
             else if draft.action == "include" { namingFields }
             else { Text("Excluded scans have no output filename.").foregroundStyle(.secondary) }
@@ -392,13 +448,12 @@ struct RuleEditor: View {
         ForEach(draft.conditions.indices, id: \.self) { index in
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Picker("Header", selection: $draft.conditions[index].field) {
-                        ForEach(NativeBulkImport.indexedFields, id: \.self) { Text($0) }
-                    }.labelsHidden().onChange(of: draft.conditions[index].field) { _, field in
-                        guard sourceSeries != nil else { return }
-                        draft.conditions[index].value = ReviewGuidance.headerValue(field, from: sourceSeries) ?? ""
-                        controlFocus = "condition-\(index)"
-                    }
+                    MatchHeaderPicker(field: $draft.conditions[index].field, series: sourceSeries)
+                        .onChange(of: draft.conditions[index].field) { _, field in
+                            guard sourceSeries != nil else { return }
+                            draft.conditions[index].value = ReviewGuidance.headerValue(field, from: sourceSeries) ?? ""
+                            controlFocus = "condition-\(index)"
+                        }
                     Button { draft.conditions.remove(at: index) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
                 }
                 HStack {
@@ -440,7 +495,7 @@ struct RuleEditor: View {
         Text("Use * to take the filename label from each matched scan.").font(.caption).foregroundStyle(.secondary)
         AssignmentEditor(schema: store.workspace.filenameSchema, output: $draft.output, sourceSeries: sourceSeries, focusRequest: assignmentFocus, onFocus: onFocus)
         DisclosureGroup("Sidecar metadata overrides", isExpanded: $sidecarsExpanded) {
-            Text("Verified JSON values added after conversion. Manage B0 references in Associations.").font(.caption).foregroundStyle(.secondary)
+            Text("Verified JSON values added after conversion. Manage B0 references in Fieldmap associations.").font(.caption).foregroundStyle(.secondary)
             TextField("Sidecar JSON", text: $sidecars, axis: .vertical)
                 .font(.system(.caption, design: .monospaced)).lineLimit(4...10).focused($controlFocus, equals: "sidecars")
         }.font(.caption).guidedField(controlFocus == "sidecars").id("rule-sidecars")
@@ -554,7 +609,7 @@ struct ProtocolSettingsView: View {
                 }
             }.frame(minHeight: 130)
             Divider()
-            HStack { Text("Saves rules and association recipes. Series exclusions and overrides belong only to the current import.").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Save configuration…") { store.saveConfiguration() } }
+            HStack { Text("Saves rules and association recipes. Series exclusions and overrides belong only to the current import.").font(.caption).foregroundStyle(.secondary); Spacer(); ConfigurationSaveMenu(save: store.saveConfiguration) }
         }.padding(24).frame(width: 680, height: 600).textFieldStyle(.roundedBorder)
         .sheet(item: $editing, onDismiss: { ruleTab = .match }) { rule in
             VStack(alignment: .leading) {

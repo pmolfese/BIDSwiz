@@ -48,7 +48,7 @@ enum NativeConfiguration {
         }
         let top = Set(object.keys).subtracting(supportedOptions).sorted()
         for (index, description) in descriptions.enumerated() {
-            var rule = MappingRule(name: description["id"] as? String ?? "Imported rule \(index + 1)", output: BIDSAssignment(datatype: description["datatype"] as? String ?? "", suffix: description["suffix"] as? String ?? ""))
+            var rule = MappingRule(name: description["id"] as? String ?? description["_bidswiz_id"] as? String ?? "Imported rule \(index + 1)", output: BIDSAssignment(datatype: description["datatype"] as? String ?? "", suffix: description["suffix"] as? String ?? ""))
             rule.blockedReasons = top.map { "Top-level option requires manual migration: " + $0 }
             if (object["search_method"] as? String ?? "fnmatch") != "fnmatch" { rule.blockedReasons.append("Only fnmatch criteria can be migrated; rewrite regular expressions.") }
             for (field, value) in (description["criteria"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -74,7 +74,7 @@ enum NativeConfiguration {
             } else if description["custom_entities"] != nil { rule.blockedReasons.append("Unsupported custom_entities format.") }
             if let changes = description["sidecar_changes"] as? [String: Any] {
                 for (key, value) in changes {
-                    if ["IntendedFor", "B0FieldIdentifier", "B0FieldSource"].contains(key) { rule.blockedReasons.append("Recreate \(key) in Associations before enabling this rule.") }
+                    if ["IntendedFor", "B0FieldIdentifier", "B0FieldSource"].contains(key) { rule.blockedReasons.append("Recreate \(key) in Fieldmap associations before enabling this rule.") }
                     else { rule.sidecarOverrides[key] = try JSONDecoder().decode(JSONValue.self, from: JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])) }
                 }
             } else if description["sidecar_changes"] != nil { rule.blockedReasons.append("sidecar_changes must be an object.") }
@@ -99,7 +99,7 @@ enum NativeConfiguration {
                     migratedKeys.remove("echo")
                 }
             }
-            for key in migratedKeys.subtracting(["id", "datatype", "suffix", "criteria", "custom_entities", "sidecar_changes"]).sorted() { rule.blockedReasons.append("Unsupported description option: " + key) }
+            for key in migratedKeys.subtracting(["id", "_bidswiz_id", "datatype", "suffix", "criteria", "custom_entities", "sidecar_changes"]).sorted() { rule.blockedReasons.append("Unsupported description option: " + key) }
             if rule.conditions.isEmpty { rule.blockedReasons.append("Add at least one supported DICOM header criterion.") }
             config.rules.append(rule)
             notices += rule.blockedReasons.map { rule.name + ": " + $0 }

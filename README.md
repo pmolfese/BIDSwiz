@@ -40,18 +40,18 @@ Click the **eye** beside a series to see the center of its first volume in three
 
 <img src="docs/images/scan-preview.png" width="550" alt="Native scan preview with three grayscale EPI center slices in the X, Y, and Z voxel directions">
 
-**Bring the recordings along.** The optional **Physiology** step picks up supported GE ECG and respiration `.1D` files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Detected recordings are selected for export by default. Check the matched BOLD run and start time. BIDSwiz reads the rate from a BIDS sidecar or estimates it from the sample count and scan duration. You can override the rate and trim samples from either end. One recording can accompany all echoes of that run.
+**Bring the recordings along.** The optional **Physiology** step picks up supported GE ECG and respiration `.1D` files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Detected recordings are selected for export by default. Select a BOLD acquisition on the left to check its recordings, start time, and output filenames. Choose the corresponding BOLD acquisition for an unassigned recording. BIDSwiz uses its Review labels and assigns distinct run numbers automatically when needed. BIDSwiz reads the rate from a BIDS sidecar or estimates it from the sample count and scan duration. You can override the rate and trim samples from either end. One recording can accompany all echoes of that run.
 
 <details>
 <summary>See the Physiology panel</summary>
 
-![Physiology panel accepting GE .1D files and BIDS recordings, with front and back trimming and two series 4 recordings estimated at 50 Hz](docs/images/physiology.png)
+![Physiology panel showing two acquisitions whose recordings match the same filename, and run and acquisition fields for the selected four-echo series](docs/images/physiology.png)
 
 </details>
 
-**Check the blip pairing.** In **Associations**, select a link to highlight the correction source and the scan it applies to. Here, the reverse-blip echo 2 corrects BOLD echo 2. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
+**Check the blip pairing.** In **Fieldmap associations**, select a link to highlight the correction source and the scan it applies to. Here, the reverse-blip echo 2 corrects BOLD echo 2. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
 
-![Associations panel with the automatic echo 2 link selected and its correction source and BOLD target highlighted](docs/images/associations.png)
+![Fieldmap associations panel with the automatic echo 2 link selected and its correction source and BOLD target highlighted](docs/images/associations.png)
 
 **See the filenames before export.** Set the participant and optional session in **Output**. Check paths such as `sub-017_ses-01_task-rest_echo-2_bold.nii.gz`, or click the info button to see how a name follows the selected BIDS schema. **Finalize BIDS export** writes the included images, sidecars, and selected recordings. A second visit for the same participant keeps their existing row and custom columns in `participants.tsv`.
 
@@ -64,7 +64,7 @@ Click the **eye** beside a series to see the center of its first volume in three
 
 ## Keep the protocol. Choose the converter.
 
-Use **Save configuration…** after review. Choose the format that fits the next person who will run it.
+After review, choose a format from **Save configuration…**. The save dialog opens with the matching filename extension.
 
 | Format | Use it for |
 | --- | --- |
@@ -91,3 +91,10 @@ Both external formats include an example command. Enable **Save a companion scri
 - The app bundles MRI filename rules for **BIDS 1.11.2** and **1.10.0**. Choose the version in Settings. Use the full BIDS Validator separately when validating a dataset.
 - Run `./scripts/test-native.sh` from the checkout for the native regression suite, or add `--ui` for window and keyboard tests in a logged-in macOS session. The Xcode project also supports the **My Mac** target.
 - BIDSwiz’s original code carries P. Molfese’s NIH government-work notice. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Source layout
+
+- [App](BIDSwiz/App) contains the app entry point, window state, batch queue, and quit handling.
+- [UI](BIDSwiz/UI) contains the SwiftUI screens and AppKit controls.
+- [Shared](BIDSwiz/Shared) contains archive handling, temporary-file management, and BIDS participant-table updates.
+- [Modalities/MRI](BIDSwiz/Modalities/MRI) contains the MRI workflow and its models, with subfolders for import, review, export, and resources. Add future modalities alongside `MRI`.

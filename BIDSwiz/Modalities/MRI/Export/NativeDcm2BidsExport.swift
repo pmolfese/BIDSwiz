@@ -19,8 +19,10 @@ enum NativeDcm2BidsExport {
         var namingCriteria: [String: JSONValue]
         enum CodingKeys: String, CodingKey {
             case id, datatype, suffix, criteria, custom_entities, sidecar_changes
+            case sourceID = "_bidswiz_id"
         }
         var id: String?
+        var sourceID: String?
         var datatype: String
         var suffix: String
         var criteria: [String: JSONValue]
@@ -234,10 +236,18 @@ enum NativeDcm2BidsExport {
         links += try automaticLinks(automatic, workspace: reusable, descriptions: descriptions, byScan: descriptionByScan,
                                     associationByScan: associationByScan)
         let targetIndices = Set(links.flatMap(\.target))
-        guard targetIndices.isDisjoint(with: links.flatMap(\.source)) else {
+        let sourceIndices = Set(links.flatMap(\.source))
+        guard targetIndices.isDisjoint(with: sourceIndices) else {
             throw Engine.engineError("dcm2bids writes targets before sources when resolving IntendedFor. A description used in both roles needs separate criteria.")
         }
-        for index in targetIndices { descriptions[index].id = "bw-\(index + 1)" }
+        let reservedB0 = links.indices.map { "bidswizB0" + String($0 + 1) }
+        try assignDescriptionIDs(&descriptions, rules: include, reserving: reservedB0)
+        // dcm2bids processes every description with a standard id first. Process
+        // IntendedFor writers in its second pass, after all target paths exist.
+        for index in sourceIndices {
+            descriptions[index].sourceID = descriptions[index].id
+            descriptions[index].id = nil
+        }
         for (i, link) in links.enumerated() {
             let identifier = JSONValue.string("bidswizB0\(i + 1)")
             let ids = link.target.sorted().compactMap { descriptions[$0].id }.map(JSONValue.string)
@@ -248,6 +258,48 @@ enum NativeDcm2BidsExport {
             for j in link.target { append([identifier], key: "B0FieldSource", to: &descriptions[j]) }
         }
         return Configuration(case_sensitive: sensitive, descriptions: descriptions)
+    }
+
+    private static func assignDescriptionIDs(_ descriptions: inout [Description], rules: [MappingRule],
+                                             reserving identifiers: [String]) throws {
+        let labels = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0.exportIDLabel ?? $0.name) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var occupied = Set(identifiers)
+        var candidates: [(index: Int, base: String, rule: String, criteria: String)] = []
+        for (index, row) in descriptions.enumerated() {
+            // dcm2bids substitutes matching IDs even in ordinary sidecar_changes
+            // such as TaskName. Keep literal metadata and description IDs disjoint.
+            for value in row.sidecar_changes.values {
+                let values: [JSONValue]
+                if case .array(let array) = value { values = array } else { values = [value] }
+                for case .string(let literal) in values { occupied.insert(literal) }
+            }
+            var label = (labels[row.ruleID] ?? "").folding(options: .diacriticInsensitive,
+                locale: Locale(identifier: "en_US_POSIX")).lowercased()
+            if row.echo != nil {
+                // The default Review name can end in the example image's "(e1)".
+                label = label.replacingOccurrences(of: #"\s+\(e[0-9]+\)$"#, with: "", options: .regularExpression)
+            }
+            var base = label.replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+            if base.isEmpty { base = row.datatype + "_" + row.suffix.lowercased() }
+            if let echo = row.echo, !base.hasSuffix("_echo" + echo) { base += "_echo" + echo }
+            let criteria = String(decoding: try encoder.encode(row.criteria), as: UTF8.self)
+            candidates.append((index, base, row.ruleID, criteria))
+        }
+        let bases = Set(candidates.map(\.base))
+        // Give identical names a reproducible tie-breaker even when the import or rule order changes.
+        for candidate in candidates.sorted(by: { ($0.base, $0.rule, $0.criteria) < ($1.base, $1.rule, $1.criteria) }) {
+            var id = candidate.base
+            var number = 2
+            while occupied.contains(id) || (id != candidate.base && bases.contains(id)) {
+                id = candidate.base + "_" + String(number)
+                number += 1
+            }
+            descriptions[candidate.index].id = id
+            occupied.insert(id)
+        }
     }
 
     /// Resolved filename wildcards need extra criteria only if matching scans have different

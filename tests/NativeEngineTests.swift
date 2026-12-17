@@ -104,6 +104,8 @@ import Foundation
         try await bulkImport(root)
         try reviewEchoFamilies(root)
         try supplementaryRecordings(root)
+        try multiEchoRecordings(root)
+        try singleEchoAssociations(root)
         let inputs = root.appendingPathComponent("inputs"), output = root.appendingPathComponent("bids")
         try fm.createDirectory(at: inputs, withIntermediateDirectories: true)
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
@@ -194,6 +196,23 @@ import Foundation
         try check(dcmExport.descriptions[0].sidecar_changes["IntendedFor"] == .array([.string(dcmExport.descriptions[2].id!)]) &&
                   dcmExport.descriptions[0].sidecar_changes["B0FieldIdentifier"] == dcmExport.descriptions[2].sidecar_changes["B0FieldSource"],
                   "Export links saved association source and target descriptions")
+        try check(dcmExport.descriptions[0].id == nil && dcmExport.descriptions[0].sourceID == "mprage1" &&
+                  dcmExport.descriptions[2].sourceID == nil, "IntendedFor writers retain readable config IDs and run after targets")
+        let readableIDs = dcmExport.descriptions.compactMap { $0.id ?? $0.sourceID }
+        try check(readableIDs.count == 4 && Set(readableIDs).count == 4 && readableIDs.contains("mprage1"),
+                  "Each description has a unique readable ID derived from the rule label")
+        var duplicateLabels = recipeConfig
+        duplicateLabels.rules[0].name = "Résumé scan"
+        duplicateLabels.rules[1].name = "RESUME scan"
+        duplicateLabels.rules[2].name = "Resume scan 2"
+        duplicateLabels.rules[3].sidecarOverrides = ["Example": .array([.string("resume_scan")])]
+        let collisions = try NativeDcm2BidsExport.make(duplicateLabels, workspace: workspace)
+        duplicateLabels.rules.reverse()
+        let reorderedLabels = try NativeDcm2BidsExport.make(duplicateLabels, workspace: workspace)
+        let names = Dictionary(uniqueKeysWithValues: collisions.descriptions.map { ($0.ruleID, ($0.id ?? $0.sourceID)!) })
+        try check(names == Dictionary(uniqueKeysWithValues: reorderedLabels.descriptions.map { ($0.ruleID, ($0.id ?? $0.sourceID)!) }) &&
+                  Set(names.values).count == 4 && !names.values.contains("resume_scan") && names.values.contains("resume_scan_2"),
+                  "Normalized names stay unique and deterministic and cannot replace literal metadata")
         var timingRule = MappingRule(conditions: [MatchCondition(field: "EchoTime", value: "0.03")])
         timingRule.sidecarOverrides = ["B0FieldIdentifier": .string("old"), "IntendedFor": .string("old")]
         let timing = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [timingRule]), workspace: ImportWorkspace())
@@ -505,25 +524,26 @@ import Foundation
             "Executable Python launcher locates its sibling heuristic and preserves paths with spaces")
     }
 
+    static func nifti(_ dimensions: [UInt32], bigEndian: Bool) -> Data {
+        func field(_ value: UInt32, _ size: Int) -> Data {
+            let data = bytes(value, size)
+            return bigEndian ? Data(data.reversed()) : data
+        }
+        var data = Data(repeating: 0, count: 352)
+        data.replaceSubrange(0..<4, with: field(348, 4))
+        for (i, value) in ([UInt32(dimensions.count)] + dimensions).enumerated() {
+            let offset = 40 + 2 * i
+            data.replaceSubrange(offset..<offset + 2, with: field(value, 2))
+        }
+        data.replaceSubrange(344..<348, with: [110, 43, 49, 0])
+        return data
+    }
+
     static func bulkImport(_ root: URL) async throws {
         let fm = FileManager.default
         let fixtures = root.appendingPathComponent("converter fixtures")
         let output = root.appendingPathComponent("bulk dataset")
         for directory in [fixtures, output] { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
-        func nifti(_ dimensions: [UInt32], bigEndian: Bool) -> Data {
-            func field(_ value: UInt32, _ size: Int) -> Data {
-                let data = bytes(value, size)
-                return bigEndian ? Data(data.reversed()) : data
-            }
-            var data = Data(repeating: 0, count: 352)
-            data.replaceSubrange(0..<4, with: field(348, 4))
-            for (i, value) in ([UInt32(dimensions.count)] + dimensions).enumerated() {
-                let offset = 40 + 2 * i
-                data.replaceSubrange(offset..<offset + 2, with: field(value, 2))
-            }
-            data.replaceSubrange(344..<348, with: [110, 43, 49, 0])
-            return data
-        }
         // Asymmetric scalar data makes transposed or off-center planes visible in the test.
         for big in [false, true] {
             var image = nifti([3, 4, 5, 8], bigEndian: big)
@@ -836,7 +856,7 @@ import Foundation
                   "Automatic reverse echoes carry distinct estimates and reference only matching targets")
         linkedWorkspace.dismissedAutomaticAssociationIDs = ["auto/reverse/echo-2"]
         let dismissed = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: linkedWorkspace)
-        try check(dismissed.descriptions.filter { $0.echo == "2" }.allSatisfy { $0.id == nil && $0.sidecar_changes["IntendedFor"] == nil } &&
+        try check(dismissed.descriptions.filter { $0.echo == "2" }.allSatisfy { $0.id != nil && $0.sidecar_changes["IntendedFor"] == nil } &&
                   dismissed.descriptions.contains { $0.echo == "1" && $0.sidecar_changes["IntendedFor"] != nil },
                   "Dismissing one automatic echo preserves the other pairs")
         linkedWorkspace.dismissedAutomaticAssociationIDs = nil
@@ -922,6 +942,28 @@ import Foundation
         try fails("An unknown waveform offset must not silently become zero") {
             _ = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50), to: output)
         }
+        let target = targets[0]
+        var paired = PhysioRecording(acquisitionID: row.acquisitionID, channel: "respiratory", file: source.appendingPathComponent("resp.1D"),
+                                     originalName: "Resp_example_scan_0004_20260101_120000.1D", timing: PhysioTiming(start: -2.5))
+        try check(target.onsetSuggestion(PhysioTiming(), recordings: [paired]) == .init(seconds: -2.5, source: .pairedChannel("Respiratory")) &&
+                  target.settings(PhysioTiming()).start == nil, "A paired channel offers a draft without setting export timing")
+        paired.acquisitionID = "other"
+        try check(target.onsetSuggestion(PhysioTiming(), recordings: [paired]) == nil, "A different acquisition cannot suggest its onset")
+        try check(target.onsetAtTrigger(sample: 3, frequency: 50) == -0.04 && target.onsetAtTrigger(sample: 1, frequency: 50) == 0 &&
+                  target.onsetAtTrigger(sample: 0, frequency: 50) == nil && target.onsetAtTrigger(sample: 4, frequency: 50) == nil &&
+                  target.onsetAtTrigger(sample: 2, frequency: 0) == nil, "A one-based trigger sample and a positive rate give an onset within the recording")
+        var applied = target.recording
+        let trigger = PhysioRecording.OnsetTrigger(sample: 3, frequency: 50)
+        applied.applyOnset(-0.04, trigger: trigger)
+        let restored = try JSONDecoder().decode(PhysioRecording.self, from: JSONEncoder().encode(applied))
+        try check(restored.onsetTrigger == trigger && restored.timing?.start == -0.04, "Recording retains the applied trigger sample, rate and offset")
+        applied.timing?.trimFront = 1
+        try check(applied.onsetTrigger == trigger, "Trimming keeps the trigger relative to the original waveform")
+        applied.applyOnset(-2.5, trigger: nil)
+        try check(applied.onsetTrigger == nil && applied.timing?.start == -2.5, "Manual onset replaces a trigger calculation")
+        applied = restored
+        applied.acquisitionID = "different run"
+        try check(applied.onsetTrigger == nil && applied.timing?.start == nil, "Reassigning a recording clears timing derived from the previous run's trigger")
         let files = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50, start: -0.25), to: output)
         try check(files.count == 2, "Waveforms export as TSV.GZ plus JSON")
         let legacy = try NativeConfiguration.load(Data(#"{"schemaVersion":1,"rules":[]}"#.utf8)).config!
@@ -972,6 +1014,121 @@ import Foundation
         workspace.series.append(duplicate)
         let collision = NativePhysiology.targets(workspace, plan + [SeriesAssessment(id: duplicate.id, status: "Included", issues: [], matchedRuleIDs: [], preview: plan[0].preview.replacingOccurrences(of: "_bold.", with: "_echo-2_bold."), output: rule.output)])
         try check(collision.allSatisfy(\.ambiguous), "Two acquisitions cannot silently share an ambiguous waveform name")
+    }
+
+    static func singleEchoAssociations(_ root: URL) throws {
+        var workspace = testWorkspace()
+        var config = ProtocolConfiguration(physiologyTiming: PhysioTiming(frequency: 50, start: 0))
+        for (i, name) in ["rest A", "rest B", "blip"].enumerated() {
+            var row = testSeries(i + 1, name)
+            row.sourceSeriesID = "acquisition-\(i)"
+            let image = root.appendingPathComponent("single-\(i).nii")
+            try nifti([1, 1, 1], bigEndian: false).write(to: image)
+            row.convertedImage = image.path
+            let sidecar: [String: JSONValue] = ["RepetitionTime": .number(2), "PhaseEncodingDirection": .string("j"),
+                                               "TotalReadoutTime": .number(0.03)]
+            try NativeConversion.writeJSON(sidecar, image.deletingPathExtension().appendingPathExtension("json"))
+            let output = i == 2 ? BIDSAssignment(datatype: "fmap", suffix: "epi", entities: ["dir": "AP"])
+                : BIDSAssignment(datatype: "func", suffix: "bold", entities: ["task": "rest"])
+            config.rules.append(MappingRule(name: "Review \(name)", conditions: [MatchCondition(value: name)], output: output))
+            workspace.series.append(row)
+        }
+        let channel = root.appendingPathComponent("single-cardiac.1D")
+        try Data("1\n2\n".utf8).write(to: channel)
+        workspace.physiology = [PhysioRecording(acquisitionID: "", channel: "cardiac", file: channel,
+                                                originalName: channel.lastPathComponent, sampleCount: 2)]
+        workspace.associations = [ScanAssociation(name: "Blip for second scan", sourceIDs: [workspace.series[2].id],
+                                                  targetIDs: [workspace.series[1].id])]
+        // Reassign the same recording. Its BIDS filename must follow the selected acquisition ID.
+        for i in 0..<2 {
+            let directory = root.appendingPathComponent("single-export-\(i)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            workspace.outputDirectory = directory.path
+            workspace.physiology?[0].acquisitionID = workspace.series[i].acquisitionID
+            let result = try NativeConversion.convert(workspace: workspace, config: config, progress: NativeProgress { _ in })
+            let records = result.assessments!
+            let selected = records.first { $0.id == workspace.series[i].id }!
+            let waveform = String(selected.previewStem.dropLast("_bold".count)) + "_recording-cardiac_physio.tsv.gz"
+            try check(result.files?.filter { $0.hasSuffix("_physio.tsv.gz") } == [waveform] &&
+                      FileManager.default.fileExists(atPath: directory.appendingPathComponent(waveform).path) &&
+                      selected.ruleName == config.rules[i].name && selected.output?.entities["run"] == (i == 0 ? "01" : "02"),
+                      "A single-echo recording follows the selected series through actual BIDS export")
+            let fieldmap = records.first { $0.id == workspace.series[2].id }!
+            let metadata = try JSONDecoder().decode([String: JSONValue].self,
+                from: Data(contentsOf: directory.appendingPathComponent(fieldmap.previewStem + ".json")))
+            let targetImage = records.first { $0.id == workspace.series[1].id }!.preview
+            try check(metadata["IntendedFor"] == .array([.string("bids::" + targetImage)]),
+                      "The fieldmap association keeps its selected target when a physiology recording moves")
+        }
+    }
+
+    static func multiEchoRecordings(_ root: URL) throws {
+        var workspace = testWorkspace()
+        let single = testSeries(4, "rest BOLD")
+        let echoes = (1...4).map { index in
+            var row = testSeries(6, "rest BOLD")
+            row.id += "-echo-\(index)"
+            row.sourceSeriesID = "multi"
+            row.multiEchoIndex = index
+            return row
+        }
+        workspace.series = [single] + echoes
+        let rule = MappingRule(conditions: [MatchCondition(value: single.name)],
+                               output: BIDSAssignment(datatype: "func", suffix: "bold", entities: ["task": "rest"]))
+        let config = ProtocolConfiguration(rules: [rule], physiologyTiming: PhysioTiming(frequency: 50, start: 0))
+        var recordings: [PhysioRecording] = []
+        for family in [single.acquisitionID, "multi"] {
+            for channel in ["cardiac", "respiratory"] {
+                let name = family + "-" + channel + ".1D"
+                let file = root.appendingPathComponent(name)
+                try Data("1\n2\n".utf8).write(to: file)
+                recordings.append(PhysioRecording(acquisitionID: family, channel: channel, file: file, originalName: name, sampleCount: 2))
+            }
+        }
+        workspace.physiology = recordings
+        let plan = NativeRules.assess(workspace, config)
+        let resolved = NativePhysiology.targets(workspace, plan)
+        try check(plan.first?.output?.entities["run"] == "01" && resolved.count == 4 &&
+                  resolved.allSatisfy { !$0.ambiguous }, "Selected acquisitions automatically receive distinct BOLD and recording names")
+        try check(plan.dropFirst().allSatisfy { $0.preview.contains("_run-02_echo-") } &&
+                  NativePhysiology.issue(workspace, plan, config.enabledPhysiologyTiming) == nil,
+                  "All four echoes use the same run and the physiology ambiguity clears")
+        let files = try NativePhysiology.write(resolved, defaultTiming: config.recordingTiming, to: root.appendingPathComponent("multi-echo-physio"))
+        try check(files.count == 8 && files.filter { $0.contains("_run-02_") }.count == 4 &&
+                  !files.contains(where: { $0.contains("_echo-") }),
+                  "Each run exports one cardiac pair and one respiratory pair regardless of echo count")
+        let output = root.appendingPathComponent("existing-bold")
+        workspace.outputDirectory = output.path
+        let funcDir = output.appendingPathComponent("sub-001/ses-01/func")
+        try FileManager.default.createDirectory(at: funcDir, withIntermediateDirectories: true)
+        let existing = funcDir.appendingPathComponent("sub-001_ses-01_task-rest_acq-previous_run-1_echo-3_bold.json")
+        try Data("{}".utf8).write(to: existing)
+        let appended = NativeRules.assess(workspace, config)
+        try check(appended.first?.output?.entities["run"] == "02" &&
+                  appended.dropFirst().allSatisfy { $0.output?.entities["run"] == "03" },
+                  "Run numbers also distinguish recordings from existing BOLD acquisitions with extra filename labels")
+        workspace.outputDirectory = ""
+        // The generic recording for one run would also match a more specific acquisition.
+        workspace.physiology = recordings.filter { $0.acquisitionID == single.acquisitionID }
+        for i in workspace.series.indices where workspace.series[i].acquisitionID == "multi" {
+            workspace.series[i].filenameLabels = ["acq": "fast", "run": "1"]
+        }
+        let preferred = NativeRules.assess(workspace, config)
+        try check(preferred.first?.output?.entities["run"] == "02" &&
+                  preferred.dropFirst().allSatisfy { $0.preview.contains("_acq-fast_run-01_echo-") } &&
+                  NativePhysiology.issue(workspace, preferred, config.enabledPhysiologyTiming) == nil,
+                  "A recording assignment respects existing run preferences and avoids matching an unlinked acquisition")
+        workspace.series[0].filenameLabels = ["acq": "slow"]
+        let distinct = NativeRules.assess(workspace, config)
+        try check(distinct.first?.output?.entities["run"] == nil &&
+                  NativePhysiology.targets(workspace, distinct).allSatisfy { $0.stem.contains("_acq-slow_recording-") },
+                  "Distinct Review acquisition labels identify the recording directly")
+        workspace.series[0].filenameLabels = nil
+        var disabled = config
+        disabled.exportPhysiology = false
+        try check(NativeRules.assess(workspace, disabled).first?.output?.entities["run"] == nil,
+                  "Disabling waveform export restores ordinary image run allocation")
+
     }
 
     static func converterDiscovery(_ root: URL) throws {

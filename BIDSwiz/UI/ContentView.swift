@@ -11,6 +11,10 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var recentProtocols = RecentProtocols.shared
+    @AppStorage(SettingsTab.preferenceKey) private var settingsTab = SettingsTab.general
     @StateObject private var store: AppStore
 
     init(store: AppStore? = nil) {
@@ -23,24 +27,35 @@ struct ContentView: View {
         alwaysShowPhysiology || store.physiologyRequested || store.workspace.physiology?.isEmpty == false
     }
     private var pages: [String] {
-        ["Import", "Review series"] + (showsPhysiology ? ["Physiology"] : []) + ["Associations", "Output"]
+        ["Import", "Review series"] + (showsPhysiology ? ["Physiology"] : []) + ["Fieldmap associations", "Output"]
     }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
-                Label("BIDSwiz", systemImage: "square.stack.3d.up").font(.title2.bold())
+                Label {
+                    Text("BIDSwiz").font(.title2.bold())
+                } icon: {
+                    if let icon = NSApplication.shared.applicationIconImage {
+                        Image(nsImage: icon).renderingMode(.original).resizable().scaledToFit()
+                            .frame(width: 28, height: 28).accessibilityHidden(true)
+                    }
+                }
                 Text("MRI → BIDS").foregroundStyle(.secondary)
                 Spacer()
                 Menu {
                     Button("New configuration") { store.newConfiguration() }
-                    ForEach(store.recentConfigurations, id: \.self) { path in
+                    ForEach(recentProtocols.paths, id: \.self) { path in
                         Button(URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent) { store.loadConfiguration(URL(fileURLWithPath: path)) }
                     }
                     Divider()
+                    Button("Manage saved protocols…") {
+                        settingsTab = .protocols
+                        openSettings()
+                    }
                     Button("Import configuration…") { store.chooseConfiguration() }
                 } label: { Label(store.config.name + (store.dirty ? " •" : ""), systemImage: "slider.horizontal.3") }.frame(maxWidth: 260)
                 Button("Batch…") { openWindow(id: "batch") }.help("Batch conversion (⌘B)")
-                Button("Save configuration…") { store.saveConfiguration() }
+                ConfigurationSaveMenu(save: store.saveConfiguration)
                 Button { store.showSettings = true } label: { Image(systemName: "gearshape") }.help("Protocol configuration settings")
             }.padding(18).background(.bar)
             Divider()
@@ -99,7 +114,7 @@ struct ContentView: View {
                                                description: Text("Choose DICOM files or folders on the Import page."))
                     }
                 case "Physiology": PhysiologyView(store: store)
-                case "Associations": AssociationsView(store: store)
+                case "Fieldmap associations": AssociationsView(store: store)
                 case "Output": OutputView(store: store)
                 default: ImportView(store: store)
                 }
@@ -107,7 +122,7 @@ struct ContentView: View {
             Divider()
             HStack {
                 if store.busy { JobProgressView(progress: store.progress, fallback: store.activity) }
-                else { Text("\(store.includedCount) included  ·  \(store.excludedCount) excluded  ·  \(store.reviewCount) need review").foregroundStyle(.secondary) }
+                else { Text("Image series · \(store.includedCount) included  ·  \(store.excludedCount) excluded  ·  \(store.reviewCount) need review").foregroundStyle(.secondary) }
                 Spacer()
                 if store.page == pages.last {
                     Button("Finalize BIDS export", systemImage: "play.fill") { store.convert() }
@@ -115,6 +130,9 @@ struct ContentView: View {
                 }
             }.padding(12).background(.bar)
         }.frame(minWidth: 1120, minHeight: 720).disabled(store.busy)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await recentProtocols.pruneMissing() }
+        }
         .onChange(of: pages) { _, steps in
             if !steps.contains(store.page) { store.page = store.workspace.series.isEmpty ? "Import" : "Review series" }
         }
@@ -135,7 +153,12 @@ struct ContentView: View {
             }.padding(24).frame(width: 650, height: 480)
         }
         .alert("BIDSwiz", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
-            if store.converterUnavailable { SettingsLink { Text("Open Settings…") } }
+            if store.converterUnavailable {
+                Button("Open Settings…") {
+                    settingsTab = .general
+                    openSettings()
+                }
+            }
             Button("OK") { store.error = nil }
         } message: { Text(store.error ?? "") }
         .alert("Conversion complete", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
