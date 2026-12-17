@@ -6,13 +6,21 @@
 
 Turn a folder of MRI DICOMs into a BIDS dataset you can inspect before you write a single file to your study directory. Drop a scan session into BIDSwiz, check what each series will be called, and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
 
+**[Download BIDSwiz v0.1.0 for macOS (ZIP)](https://github.com/pmolfese/BIDSwiz/releases/download/v0.1.0/BIDSwiz_010.zip)** · [All releases and release notes](https://github.com/pmolfese/BIDSwiz/releases)
+
 ![BIDSwiz Review series showing a three-echo resting-state run, its reverse blips, volume counts, and the SeriesDescription rule that matches all three BOLD echoes](docs/images/review.png)
 
 *Meet the Cedar Rest Pilot, a fictional study used throughout this tour. All study labels, scan descriptions, and paths are synthetic. Only the three center slices in the scan preview come from an example EPI.*
 
 ## Try it on your Mac
 
-You’ll need **macOS 14 or later**, Xcode or the macOS Command Line Tools, and a local installation of **dcm2niix** for DICOM conversion. Build from a checkout with the commands below. The build script signs the app locally.
+You’ll need **macOS 14 or later** and a local installation of **dcm2niix** for DICOM conversion. Unzip the download and open BIDSwiz.
+
+Drop a DICOM folder into **Import**. BIDSwiz finds dcm2niix on your PATH or in the usual Homebrew locations. If you keep it elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
+
+### Build from source
+
+Install Xcode or the macOS Command Line Tools, then run the commands below. The build script signs the app locally.
 
 ```sh
 git clone https://github.com/pmolfese/BIDSwiz.git
@@ -20,8 +28,6 @@ cd BIDSwiz
 ./scripts/build.sh
 open .build/BIDSwiz.app
 ```
-
-Drop a DICOM folder into **Import**. BIDSwiz finds dcm2niix on your PATH or in the usual Homebrew locations. If you keep it elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 
 ## From the scanner to a dataset
 
