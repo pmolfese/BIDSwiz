@@ -169,12 +169,33 @@ struct OutputView: View {
                 ForEach(store.workspace.studies.indices, id: \.self) { index in
                     studyRow(index)
                 }
-                if let timing = store.config.physiologyTiming, !(store.workspace.physiology ?? []).isEmpty {
+                if let recordings = store.workspace.physiology, !recordings.isEmpty {
                     let targets = NativePhysiology.targets(store.workspace, store.assessments)
-                    HStack {
-                        Text(NativePhysiology.issue(store.workspace, store.assessments, timing) ?? "\(targets.count) physiological recordings included")
-                        Spacer()
-                        Button("Review physiology") { store.page = "Physiology" }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Physiological recordings").font(.headline)
+                            Spacer()
+                            Button("Review physiology") { store.page = "Physiology" }
+                        }
+                        if let timing = store.config.enabledPhysiologyTiming {
+                            if let issue = NativePhysiology.issue(store.workspace, store.assessments, timing) {
+                                Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                            } else {
+                                Text("\(targets.count) of \(recordings.count) recordings will be exported.")
+                                if targets.count < recordings.count {
+                                    Text("Recordings assigned to scans outside the included BOLD runs are skipped.").foregroundStyle(.secondary)
+                                }
+                                if !targets.isEmpty {
+                                    DisclosureGroup("Planned recording files") {
+                                        ForEach(targets, id: \.recording.id) { target in
+                                            Text(target.stem + ".tsv.gz").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("Recording export is off. All \(recordings.count) recordings will be skipped.").foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Divider()

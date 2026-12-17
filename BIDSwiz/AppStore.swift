@@ -169,7 +169,7 @@ final class ImportCache {
     var canConvert: Bool {
         !busy && includedCount > 0 && reviewCount == 0 && !workspace.outputDirectory.isEmpty &&
             NativeConversion.studyLabelIssues(workspace, assessments).isEmpty &&
-            NativePhysiology.issue(workspace, assessments, config.physiologyTiming) == nil
+            NativePhysiology.issue(workspace, assessments, config.enabledPhysiologyTiming) == nil
     }
 
     private var pendingLabelRefresh: Task<Void, Never>?
@@ -324,8 +324,9 @@ final class ImportCache {
         }.map(\.id))
         if affected != previewIDs { previewIDs = affected }
     }
-    func setSelectionDecision(_ decision: String) {
-        for index in workspace.series.indices where selectedSeriesIDs.contains(workspace.series[index].id) {
+    func setDecision(_ decision: String, for seriesIDs: Set<String>) {
+        guard !busy, !seriesIDs.isEmpty else { return }
+        for index in workspace.series.indices where seriesIDs.contains(workspace.series[index].id) {
             workspace.series[index].decision = decision
         }
         refresh()

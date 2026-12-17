@@ -88,7 +88,7 @@ enum NativeConversion {
     }
     static func preflight(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment]) throws -> (URL, [ScanAssociation]) {
         guard !records.contains(where: { $0.status == "Needs review" }) else { throw Engine.engineError("Resolve or exclude every series marked Needs review before conversion.") }
-        if let issue = NativePhysiology.issue(workspace, records, config.physiologyTiming) { throw Engine.engineError(issue) }
+        if let issue = NativePhysiology.issue(workspace, records, config.enabledPhysiologyTiming) { throw Engine.engineError(issue) }
         let included = Set(records.filter { $0.status == "Included" }.map(\.id))
         guard !included.isEmpty else { throw Engine.engineError("No included series to convert.") }
         let issues = studyLabelIssues(workspace, records)
@@ -250,12 +250,16 @@ enum NativeConversion {
             for target in group.targetIDs { append([.string(identifier)], key: "B0FieldSource", id: target) }
         }
         for record in included { try writeJSON(metadata[record.id]!, publish.appendingPathComponent(record.previewStem + ".json")) }
-        let physio = try NativePhysiology.write(NativePhysiology.targets(workspace, records), defaultTiming: config.physiologyTiming, to: publish)
+        let physio = try NativePhysiology.write(NativePhysiology.targets(workspace, records), defaultTiming: config.enabledPhysiologyTiming, to: publish)
+        let detected = workspace.physiology?.count ?? 0
+        let exported = physio.filter { $0.hasSuffix("_physio.tsv.gz") }.count
         let outputs = (Array(artifacts.values) + physio).sorted()
         struct Report: Encodable {
             let application = "BIDSwiz 0.2"
             let configuration: ProtocolConfiguration
             let outputs: [String]
+            let detectedRecordingCount: Int
+            let exportedRecordingCount: Int
             let excludedSeriesCount: Int
             let validator = "Not run"
             let dcm2niixLog: [String] = [] // Retained for conversion report compatibility.
@@ -263,7 +267,7 @@ enum NativeConversion {
         let reportPath = "code/bidswiz/conversion-" + UUID().uuidString + ".json"
         let report = publish.appendingPathComponent(reportPath)
         try fm.createDirectory(at: report.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try writeJSON(Report(configuration: config, outputs: outputs, excludedSeriesCount: records.filter { $0.status == "Excluded" }.count), report)
+        try writeJSON(Report(configuration: config, outputs: outputs, detectedRecordingCount: detected, exportedRecordingCount: exported, excludedSeriesCount: records.filter { $0.status == "Excluded" }.count), report)
         // Independent BIDSwiz instances share this lock only during publication.
         let lock = open(output.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK)
         guard lock >= 0 else { throw Engine.engineError("Could not lock the output dataset: " + String(cString: strerror(errno))) }
@@ -306,6 +310,7 @@ enum NativeConversion {
             for directory in newDirectories.sorted(by: { $0.path.count > $1.path.count }) { _ = rmdir(directory.path) }
             throw error
         }
-        return EngineResponse(assessments: records, message: "Converted \(artifacts.count) series. \(records.filter { $0.status == "Excluded" }.count) excluded. BIDS validator has not been run.", files: outputs, report: output.appendingPathComponent(reportPath).path)
+        let recordingSummary = detected > 0 ? " Exported \(exported) of \(detected) physiological recordings." : ""
+        return EngineResponse(assessments: records, message: "Converted \(artifacts.count) series. \(records.filter { $0.status == "Excluded" }.count) excluded.\(recordingSummary) BIDS validator has not been run.", files: outputs, report: output.appendingPathComponent(reportPath).path)
     }
 }

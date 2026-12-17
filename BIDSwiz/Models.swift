@@ -44,6 +44,14 @@ struct AssociationRecipe: Codable, Identifiable {
 struct PhysioTiming: Codable {
     var frequency: Double?
     var start: Double?
+    var trimFront: Int?
+    var trimBack: Int?
+
+    func keptSamples(_ count: Int) -> Range<Int>? {
+        let front = trimFront ?? 0, back = trimBack ?? 0
+        guard front >= 0, back >= 0, back < count, front < count - back else { return nil }
+        return front..<(count - back)
+    }
 
     var valid: Bool { frequency.map { $0.isFinite && $0 > 0 } == true && start?.isFinite == true }
 }
@@ -55,6 +63,7 @@ struct PhysioRecording: Codable, Identifiable {
     let originalName: String
     var timing: PhysioTiming?
     var metadata: [String: JSONValue]?
+    var sampleCount: Int?
     var id: String { file.lastPathComponent }
 }
 
@@ -65,6 +74,9 @@ struct ProtocolConfiguration: Codable {
     var rules: [MappingRule] = []
     var associationRules: [AssociationRecipe] = []
     var physiologyTiming: PhysioTiming?
+    var exportPhysiology: Bool?
+    var recordingTiming: PhysioTiming { physiologyTiming ?? PhysioTiming() }
+    var enabledPhysiologyTiming: PhysioTiming? { exportPhysiology == false ? nil : recordingTiming }
     var matchBlipEchoes = true
 }
 

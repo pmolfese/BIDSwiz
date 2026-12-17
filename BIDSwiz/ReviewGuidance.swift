@@ -29,7 +29,7 @@ enum ReviewGuidance {
         if let index = rule.conditions.firstIndex(where: { $0.field.isEmpty || $0.value.isEmpty }) { return "condition-\(index)" }
         if rule.conditions.isEmpty { return "addCondition" }
         if rule.action == "include", let field = firstMissingField(rule.output, allowAutomatic: true) { return field }
-        if !minimum.isEmpty && (Int(minimum) ?? 0) < 1 { return "minimum" }
+        if rule.action == "include", !minimum.isEmpty && (Int(minimum) ?? 0) < 1 { return "minimum" }
         if !rule.blockedReasons.isEmpty { return "migration" }
         return "applyRule"
     }

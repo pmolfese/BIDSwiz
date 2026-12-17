@@ -26,7 +26,7 @@ struct PhysiologyView: View {
                         Image(systemName: "waveform").font(.title2)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Drop physiology or eye-tracking recordings here").font(.headline)
-                            Text("FMRIF ECG/Resp .1D files, a supplementary folder, or BIDS _physio.tsv.gz files with their JSON sidecars.")
+                            Text("GE ECG/Resp .1D files, a supplementary folder, or BIDS _physio.tsv.gz recordings with their JSON sidecars.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -42,18 +42,18 @@ struct PhysiologyView: View {
                 }
                 if !recordings.isEmpty {
                     Toggle("Export recordings with the matching BOLD runs", isOn: Binding(
-                        get: { store.config.physiologyTiming != nil },
-                        set: { store.config.physiologyTiming = $0 ? PhysioTiming(frequency: 50) : nil; store.dirty = true }))
-                    if store.config.physiologyTiming != nil {
-                        Text("Protocol timing for FMRIF waveforms. Start is seconds relative to the first saved BOLD volume.").font(.caption)
-                        HStack {
-                            Text("Sampling Hz")
-                            TextField("Hz", value: protocolField(\.frequency), format: .number).frame(width: 80)
-                            Text("Start (s)")
-                            TextField("Offset", value: protocolField(\.start), format: .number).frame(width: 80)
-                        }
+                        get: { store.config.enabledPhysiologyTiming != nil },
+                        set: { store.config.exportPhysiology = $0; store.dirty = true }))
+                    if store.config.enabledPhysiologyTiming != nil {
+                        Text("Protocol defaults").font(.headline)
+                        Text("Leave Hz empty to estimate it from the full recording and BOLD duration. BIDS recordings use timing from their JSON. Start is the time of the original first sample relative to the first saved BOLD volume.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        RecordingSettingsFields(settings: Binding(get: { store.config.recordingTiming }, set: { value in
+                            store.config.physiologyTiming = value
+                            store.dirty = true
+                        }), perRecording: false)
                     }
-                    if let issue = NativePhysiology.issue(store.workspace, store.assessments, store.config.physiologyTiming) {
+                    if let issue = NativePhysiology.issue(store.workspace, store.assessments, store.config.enabledPhysiologyTiming) {
                         Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                     }
                     ForEach(recordings) { recording in
@@ -65,18 +65,27 @@ struct PhysiologyView: View {
                                 }
                                 ForEach(families) { row in Text("\(row.number) · \(row.name) · " + (store.workspace.studies.first(where: { $0.id == row.studyID })?.participant ?? "")).tag(row.acquisitionID) }
                             }
-                            Toggle("Use recording-specific timing", isOn: Binding(get: { recording.timing != nil }, set: { enabled in
-                                field(recording.id, \.timing, fallback: nil).wrappedValue = enabled ? store.config.physiologyTiming ?? PhysioTiming() : nil
+                            let overrides = field(recording.id, \.timing, fallback: nil)
+                            Toggle("Override settings for this recording", isOn: Binding(get: { overrides.wrappedValue != nil }, set: { enabled in
+                                overrides.wrappedValue = enabled ? PhysioTiming() : nil
                             }))
                             if recording.timing != nil {
-                                HStack {
-                                    Text("Sampling Hz")
-                                    TextField("Hz", value: timingField(recording, \.frequency), format: .number).frame(width: 80)
-                                    Text("Start (s)")
-                                    TextField("Offset", value: timingField(recording, \.start), format: .number).frame(width: 80)
-                                }
+                                RecordingSettingsFields(settings: Binding(get: { overrides.wrappedValue ?? PhysioTiming() },
+                                                                          set: { overrides.wrappedValue = $0 }), perRecording: true)
                             }
                             if let target = targets.first(where: { $0.recording.id == recording.id }) {
+                                let settings = target.settings(store.config.recordingTiming)
+                                if let estimate = target.estimatedFrequency, let seconds = target.duration, let count = recording.sampleCount, recording.metadata == nil {
+                                    Text("Rate estimate: " + estimate.formatted(.number.precision(.fractionLength(0...3))) + " Hz from " +
+                                         count.formatted() + " samples over " + seconds.formatted() + " s of BOLD. Check the rate if the recording spans a different interval.")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let count = recording.sampleCount, let kept = settings.keptSamples(count),
+                                   let hz = settings.frequency, hz > 0, let start = settings.start {
+                                    Text("Export: " + kept.count.formatted() + " samples · StartTime " +
+                                         (start + Double(kept.lowerBound) / hz).formatted(.number.precision(.fractionLength(0...6))) + " s")
+                                        .font(.callout)
+                                }
                                 Text(target.ambiguous ? "Use distinct acq or run labels for these acquisitions." : target.stem + ".tsv.gz").font(.caption)
                             }
                             Button("Remove recording") { store.workspace.physiology?.removeAll { $0.id == recording.id } }
@@ -85,7 +94,14 @@ struct PhysiologyView: View {
                                 let row = families.first { $0.acquisitionID == recording.acquisitionID }
                                 Text(recording.channel.capitalized + (row.map { " · Series " + $0.number + " · " + $0.name } ??
                                      (recording.acquisitionID.isEmpty ? " · Choose a run" : " · Outside included BOLD runs"))).fontWeight(.medium)
-                                Text(recording.originalName).font(.caption).foregroundStyle(.secondary)
+                                HStack {
+                                    Text(recording.originalName)
+                                    if let target = targets.first(where: { $0.recording.id == recording.id }),
+                                       let hz = target.settings(store.config.recordingTiming).frequency {
+                                        let estimated = recording.timing?.frequency == nil && recording.metadata == nil && store.config.recordingTiming.frequency == nil
+                                        Text((estimated ? "Estimated " : "") + hz.formatted(.number.precision(.fractionLength(0...3))) + " Hz")
+                                    }
+                                }.font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -94,18 +110,32 @@ struct PhysiologyView: View {
         }.textFieldStyle(.roundedBorder)
     }
 
-    private func protocolField(_ key: WritableKeyPath<PhysioTiming, Double?>) -> Binding<Double?> {
-        Binding(get: { store.config.physiologyTiming?[keyPath: key] }, set: { store.config.physiologyTiming?[keyPath: key] = $0; store.dirty = true })
-    }
-
     private func field<T>(_ id: String, _ key: WritableKeyPath<PhysioRecording, T>, fallback: T) -> Binding<T> {
         Binding(get: { store.workspace.physiology?.first { $0.id == id }?[keyPath: key] ?? fallback }, set: { value in
             if let i = store.workspace.physiology?.firstIndex(where: { $0.id == id }) { store.workspace.physiology?[i][keyPath: key] = value }
         })
     }
 
-    private func timingField(_ rec: PhysioRecording, _ key: WritableKeyPath<PhysioTiming, Double?>) -> Binding<Double?> {
-        let timing = field(rec.id, \.timing, fallback: nil)
-        return Binding(get: { timing.wrappedValue?[keyPath: key] }, set: { timing.wrappedValue?[keyPath: key] = $0 })
+}
+
+private struct RecordingSettingsFields: View {
+    @Binding var settings: PhysioTiming
+    let perRecording: Bool
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+            GridRow {
+                Text("Sampling rate (Hz)")
+                TextField(perRecording ? "Inherit" : "Automatic", value: $settings.frequency, format: .number).frame(width: 95)
+                Text("Start (s)")
+                TextField(perRecording ? "Inherit" : "Offset", value: $settings.start, format: .number).frame(width: 95)
+            }
+            GridRow {
+                Text("Trim front (samples)")
+                TextField(perRecording ? "Inherit" : "0", value: $settings.trimFront, format: .number).frame(width: 95)
+                Text("Trim back (samples)")
+                TextField(perRecording ? "Inherit" : "0", value: $settings.trimBack, format: .number).frame(width: 95)
+            }
+        }.fixedSize()
     }
 }

@@ -904,6 +904,8 @@ import Foundation
         for directory in [source, cache, output] { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
         var workspace = testWorkspace()
         var row = testSeries(4, "rest BOLD")
+        row.headers["RepetitionTime"] = "20"
+        row.volumeCount = 3
         row.sourceSeriesID = studyID + "/1.2.3"
         row.suggestion = NativeRules.guess(row)
         workspace.series = [row]
@@ -922,6 +924,27 @@ import Foundation
         }
         let files = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50, start: -0.25), to: output)
         try check(files.count == 2, "Waveforms export as TSV.GZ plus JSON")
+        let legacy = try NativeConfiguration.load(Data(#"{"schemaVersion":1,"rules":[]}"#.utf8)).config!
+        let fresh = targets[0].settings(legacy.recordingTiming)
+        try check(legacy.enabledPhysiologyTiming != nil && fresh.frequency == 50 && fresh.start == nil,
+                  "An older protocol includes detected physiology and estimates rate from samples and scan duration")
+        let disabled = ProtocolConfiguration(physiologyTiming: PhysioTiming(frequency: 75, start: 0), exportPhysiology: false)
+        let reloaded = try NativeConfiguration.load(JSONEncoder().encode(disabled)).config!
+        try check(reloaded.enabledPhysiologyTiming == nil && reloaded.recordingTiming.frequency == 75, "Explicit skip and saved timing survive a round trip")
+        func unpack(_ url: URL) throws -> String {
+            let (status, text) = try NativeConversion.runConverter("/usr/bin/gzip", arguments: ["-dc", url.path]) { _ in }
+            guard status == 0 else { throw Engine.engineError("Could not read waveform fixture") }
+            return text.trimmingCharacters(in: .newlines)
+        }
+        let trim = PhysioTiming(start: -0.25, trimFront: 1, trimBack: 1)
+        let trimmed = try NativePhysiology.write(targets, defaultTiming: trim, to: output)
+        let middle = try unpack(output.appendingPathComponent(trimmed[0]))
+        let trimmedJSON = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(trimmed[1])))
+        try check(middle == "-2" && trimmedJSON["StartTime"] == .number(-0.23) && trimmedJSON["SamplingFrequency"] == .number(50),
+                  "Front and back counts trim samples and only front trimming advances StartTime")
+        for invalid in [PhysioTiming(start: 0, trimFront: -1), PhysioTiming(start: 0, trimFront: 2, trimBack: 1), PhysioTiming(start: 0, trimBack: Int.max)] {
+            try check(NativePhysiology.issue(workspace, plan, invalid) != nil, "Reject negative and exhausted sample ranges before publication")
+        }
         let eye = source.appendingPathComponent("task-rest_recording-eye1_physio.tsv.gz")
         guard let gz = gzopen(eye.path, "wb") else { throw Engine.engineError("Eye fixture failed") }
         _ = gzputs(gz, "10\t20\n30\t40\n"); gzclose(gz)
@@ -937,6 +960,13 @@ import Foundation
         let eyeFiles = try NativePhysiology.write(eyeTargets, defaultTiming: PhysioTiming(frequency: 50), to: output)
         let eyeMeta = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(eyeFiles[1])))
         try check(eyeMeta == meta && eyeFiles[0].contains("acq-fast_recording-eye1"), "Eye metadata and its own timebase survive reassignment")
+        workspace.physiology![i].timing = PhysioTiming(trimFront: 1, trimBack: 0)
+        let overrideTarget = NativePhysiology.targets(workspace, plan).filter { $0.recording.channel == "eye1" }
+        let cutEye = try NativePhysiology.write(overrideTarget, defaultTiming: PhysioTiming(frequency: 50, start: 0, trimBack: 1), to: output)
+        let eyeRow = try unpack(output.appendingPathComponent(cutEye[0]))
+        let cutMeta = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(cutEye[1])))
+        try check(eyeRow == "30\t40" && cutMeta["StartTime"] == .number(-0.399) && cutMeta["SamplingFrequency"] == .number(1000),
+                  "Trimming a multichannel BIDS table preserves columns, uses source timing and honors the recording override")
         var duplicate = row
         duplicate.id += "-other"; duplicate.sourceSeriesID = studyID + "/1.2.4"
         workspace.series.append(duplicate)

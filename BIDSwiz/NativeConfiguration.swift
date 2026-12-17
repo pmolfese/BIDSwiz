@@ -11,7 +11,7 @@ enum NativeConfiguration {
     static func load(_ data: Data) throws -> EngineResponse {
         guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Engine.engineError("Configuration must be a JSON object.") }
         if object["schemaVersion"] as? Int == 1, var rules = object["rules"] as? [[String: Any]] {
-            let extra = Set(object.keys).subtracting(["schemaVersion", "name", "defaultOutputDirectory", "rules", "associationRules", "matchBlipEchoes", "physiologyTiming"])
+            let extra = Set(object.keys).subtracting(["schemaVersion", "name", "defaultOutputDirectory", "rules", "associationRules", "matchBlipEchoes", "physiologyTiming", "exportPhysiology"])
             guard extra.isEmpty else { throw Engine.engineError("Unrecognized configuration properties: " + extra.sorted().joined(separator: ", ")) }
             object["name"] = object["name"] ?? "Imported protocol"
             object["defaultOutputDirectory"] = object["defaultOutputDirectory"] ?? ""

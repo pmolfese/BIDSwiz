@@ -61,7 +61,7 @@ struct BulkFilenameInspector: View {
                     }
                 }
                 Divider()
-                Button("Restore default decisions") { store.setSelectionDecision("rule") }
+                Button("Restore default decisions") { store.setDecision("rule", for: store.selectedSeriesIDs) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
         }
     }
@@ -103,6 +103,10 @@ struct SeriesInspector: View {
                                             assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence", "role-mismatch"].contains($0.id) && $0.blocking }) == true {
                                             Button("Include this acquisition") { store.includeSeries(series.id) }
                                         }
+                                        if series.decision == "include", rule?.action == "exclude" {
+                                            Text("This acquisition has an explicit Include decision. Restore the default decision to follow the exclusion rule.")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
                                         if series.decision != "rule" {
                                             Button("Restore default decision") { store.updateSeries(series.id) { $0.decision = "rule" } }.font(.caption)
                                         }
@@ -140,7 +144,7 @@ struct SeriesInspector: View {
                                     }.font(.caption)
                                 }
                             }
-                            Text("Press Return in a rule field to apply the rule to matching scans.").font(.caption).foregroundStyle(.secondary)
+                            Text("Choose Include or Exclude to apply the rule. Press Return to apply text edits.").font(.caption).foregroundStyle(.secondary)
                             RuleEditor(store: store, section: $ruleTab, initial: rule ?? store.newRule(for: series), sourceSeries: series, focusRequest: ruleFocus, onFocus: { target in
                                 withAnimation { proxy.scrollTo("rule-" + target, anchor: .center) }
                             }) { store.applyRule($0) }
@@ -412,7 +416,12 @@ struct RuleEditor: View {
         Button("Add header condition") {
             draft.conditions.append(MatchCondition(value: ReviewGuidance.headerValue("SeriesDescription", from: sourceSeries) ?? ""))
         }.font(.caption).focused($controlFocus, equals: "addCondition").guidedField(controlFocus == "addCondition").id("rule-addCondition")
-        Picker("Rule recommendation", selection: $draft.action) { Text("Include").tag("include"); Text("Exclude").tag("exclude") }
+        Picker("Rule recommendation", selection: $draft.action) {
+            Text("Include").tag("include")
+            Text("Exclude").tag("exclude")
+        }
+        .pickerStyle(.segmented).fixedSize()
+        .onChange(of: draft.action) { _, _ in applyRule() }
         if draft.action == "include" {
             HStack { Text("Minimum volumes").font(.caption); TextField("No minimum", text: $minimum).frame(width: 95).focused($controlFocus, equals: "minimum") }
                 .guidedField(controlFocus == "minimum").id("rule-minimum")
@@ -451,6 +460,13 @@ struct RuleEditor: View {
             return
         }
         var rule = draft
+        if draft.action == "exclude" {
+            // Naming metadata and volume checks are inactive for an exclusion rule.
+            // Retain the saved settings for a later switch back to Include.
+            localError = nil
+            onApply(rule)
+            return
+        }
         rule.minimumVolumes = Int(minimum)
         do {
             rule.sidecarOverrides = try JSONDecoder().decode([String: JSONValue].self, from: Data(sidecars.utf8))
@@ -544,7 +560,7 @@ struct ProtocolSettingsView: View {
             VStack(alignment: .leading) {
                 HStack { Text("Edit reusable rule").font(.title2.bold()); Spacer(); Button("Close") { editing = nil } }.padding()
                 RuleSectionPicker(section: $ruleTab).padding(.horizontal)
-                Text("Press Return in a rule field to apply your changes.").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                Text("Choose Include or Exclude to apply the rule. Press Return to apply text edits.").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                 ScrollView { RuleEditor(store: store, section: $ruleTab, initial: rule) { store.applyRule($0); editing = nil }.padding() }
             }.frame(width: 520, height: 720)
         }

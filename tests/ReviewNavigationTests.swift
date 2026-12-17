@@ -102,6 +102,42 @@ import SwiftUI
                 precondition((criterion == nil) == (index == 1), "Only Match scans shows header conditions")
             }
             let table: NSTableView = firstView(in: host) { $0.numberOfRows == 16 }!
+            @MainActor func chooseRecommendation(_ title: String) async {
+                let picker: NSSegmentedControl = firstView(in: host) {
+                    $0.segmentCount == 2 && $0.label(forSegment: 0) == "Include"
+                }!
+                picker.selectedSegment = title == "Exclude" ? 1 : 0
+                picker.sendAction(picker.action!, to: picker.target)
+                await settle()
+            }
+            await chooseRecommendation("Exclude")
+            precondition(store.config.rules.map(\.action) == ["exclude"] && store.excludedCount == 16)
+            await chooseRecommendation("Include")
+            precondition(store.config.rules.map(\.action) == ["include"] && store.excludedCount == 1)
+            // Right-click an unselected row, then right-click a member of a multiselection.
+            for (row, selected) in [(4, IndexSet(integer: 1)), (6, IndexSet([5, 6]))] {
+                table.selectRowIndexes(selected, byExtendingSelection: false)
+                await settle()
+                let point = NSPoint(x: 50, y: table.rect(ofRow: row).midY)
+                let event = NSEvent.mouseEvent(with: .rightMouseDown, location: table.convert(point, to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                let menu = table.menu(for: event)!
+                menu.update()
+                let title = selected.count == 1 ? "Exclude series" : "Exclude 2 series"
+                let item = menu.indexOfItem(withTitle: title)
+                precondition(item >= 0)
+                menu.performActionForItem(at: item)
+                await settle()
+                let expected: Set<String> = selected.count == 1 ? ["4"] : ["5", "6"]
+                precondition(table.numberOfRows == 16)
+                precondition(Set(store.assessments.filter { $0.status == "Excluded" }.map(\.id)) == expected.union(["0"]))
+                precondition(store.config.rules.map(\.action) == ["include"])
+                store.setDecision("rule", for: expected)
+                await settle()
+            }
+            table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+            await settle()
             let name: NSTextField = firstView(in: host) { $0.stringValue == "Original rule" }!
             window.makeFirstResponder(name)
             name.stringValue = "Unfinished edit"

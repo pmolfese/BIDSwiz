@@ -205,7 +205,7 @@ struct ReviewView: View {
                     VStack(alignment: .leading, spacing: 5) { Text("Review series").font(.title2.bold()); Text("\(store.workspace.series.count) series · \(store.workspace.studies.count) studies").foregroundStyle(.secondary) }
                     Spacer()
                     if showAddPhysiology { Button("Add physiology…") { store.revealPhysiology() } }
-                    Button("Exclude") { store.setSelectionDecision("exclude") }.disabled(store.selectedSeriesIDs.isEmpty)
+                    Button("Exclude") { store.setDecision("exclude", for: store.selectedSeriesIDs) }.disabled(store.selectedSeriesIDs.isEmpty)
                         .help("Exclude the selected acquisitions (Delete)")
                     Button("Replace import…") { store.chooseInputs() }
                 }.padding(20)
@@ -243,8 +243,15 @@ struct ReviewView: View {
                         StatusBadge(status: assessment?.status ?? "Needs review", helpText: assessment?.reviewSteps?.first?.instruction)
                     }.width(105)
                 }
+                .contextMenu(forSelectionType: DICOMSeries.ID.self) { ids in
+                    if !ids.isEmpty {
+                        Button(ids.count == 1 ? "Exclude series" : "Exclude \(ids.count) series") {
+                            store.setDecision("exclude", for: ids)
+                        }
+                    }
+                }
                 .onDeleteCommand {
-                    if store.page == "Review series", !store.selectedSeriesIDs.isEmpty { store.setSelectionDecision("exclude") }
+                    if store.page == "Review series", !store.selectedSeriesIDs.isEmpty { store.setDecision("exclude", for: store.selectedSeriesIDs) }
                 }
                 Text("Volume counts come from the converted NIfTI headers.").font(.caption).foregroundStyle(.secondary).padding(14)
             }.frame(minWidth: 490, maxHeight: .infinity)
