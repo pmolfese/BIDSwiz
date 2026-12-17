@@ -777,7 +777,8 @@ import Foundation
             return Set($0.criteria.keys) == ["SeriesDescription", "EchoNumber"] &&
                 $0.custom_entities == ["task-rest", "echo-" + String(Int(echo))]
         }, "A wildcard rule exports separate reusable echo descriptions without per-import run numbers")
-        let blipRule = MappingRule(conditions: [MatchCondition(value: "rest BOLD rev blip")],
+        let blipRule = MappingRule(name: "Rest Blip (e1)", exportIDLabel: "Original blip",
+                                   conditions: [MatchCondition(value: "rest BOLD rev blip")],
                                    output: BIDSAssignment(datatype: "fmap", suffix: "epi", entities: ["echo": "*", "dir": "*"]))
         let protocolWithBlips = ProtocolConfiguration(rules: [rule, blipRule])
         var linkedWorkspace = workspace
@@ -854,6 +855,27 @@ import Foundation
                           source.sidecar_changes["B0FieldIdentifier"] == target.sidecar_changes["B0FieldSource"]
                   } && blipDescriptions[0].sidecar_changes["B0FieldIdentifier"] != blipDescriptions[1].sidecar_changes["B0FieldIdentifier"],
                   "Automatic reverse echoes carry distinct estimates and reference only matching targets")
+        try check(blipDescriptions.allSatisfy { row in
+            guard let echo = row.echo else { return false }
+            return row.sidecar_changes["B0FieldIdentifier"] == .array([.string("rest_blip_echo" + echo)]) &&
+                row.sourceID == "original_blip_echo" + echo
+        }, "Per-echo estimates use the current fieldmap rule name after a rename")
+        var sharedEstimate = protocolWithBlips
+        sharedEstimate.matchBlipEchoes = false
+        let sharedExport = try NativeDcm2BidsExport.make(sharedEstimate, workspace: linkedWorkspace)
+        try check(sharedExport.descriptions.allSatisfy { row in
+            row.sidecar_changes[row.datatype == "fmap" ? "B0FieldIdentifier" : "B0FieldSource"] == .array([.string("rest_blip")])
+        }, "A correction shared by several echoes has one fieldmap rule identifier on both sides")
+        var colliding = protocolWithBlips
+        colliding.rules[0].name = "Rest Blip"
+        let collision = try NativeDcm2BidsExport.make(colliding, workspace: linkedWorkspace)
+        try check(collision.descriptions.allSatisfy { row in
+            guard let echo = row.echo else { return false }
+            let base = "rest_blip_echo" + echo
+            let key = row.datatype == "fmap" ? "B0FieldIdentifier" : "B0FieldSource"
+            return row.sidecar_changes[key] == .array([.string(base + "_2")]) &&
+                (row.datatype == "fmap" || row.id == base)
+        }, "Fieldmap names that match a standard description ID stay literal in dcm2bids")
         linkedWorkspace.dismissedAutomaticAssociationIDs = ["auto/reverse/echo-2"]
         let dismissed = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: linkedWorkspace)
         try check(dismissed.descriptions.filter { $0.echo == "2" }.allSatisfy { $0.id != nil && $0.sidecar_changes["IntendedFor"] == nil } &&

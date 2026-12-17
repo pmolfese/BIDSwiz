@@ -240,16 +240,16 @@ enum NativeDcm2BidsExport {
         guard targetIndices.isDisjoint(with: sourceIndices) else {
             throw Engine.engineError("dcm2bids writes targets before sources when resolving IntendedFor. A description used in both roles needs separate criteria.")
         }
-        let reservedB0 = links.indices.map { "bidswizB0" + String($0 + 1) }
-        try assignDescriptionIDs(&descriptions, rules: include, reserving: reservedB0)
+        try assignDescriptionIDs(&descriptions, rules: include)
         // dcm2bids processes every description with a standard id first. Process
         // IntendedFor writers in its second pass, after all target paths exist.
         for index in sourceIndices {
             descriptions[index].sourceID = descriptions[index].id
             descriptions[index].id = nil
         }
-        for (i, link) in links.enumerated() {
-            let identifier = JSONValue.string("bidswizB0\(i + 1)")
+        let identifiers = fieldmapIdentifiers(for: links, descriptions: descriptions, rules: include)
+        for (link, name) in zip(links, identifiers) {
+            let identifier = JSONValue.string(name)
             let ids = link.target.sorted().compactMap { descriptions[$0].id }.map(JSONValue.string)
             for j in link.source {
                 append([identifier], key: "B0FieldIdentifier", to: &descriptions[j])
@@ -260,12 +260,11 @@ enum NativeDcm2BidsExport {
         return Configuration(case_sensitive: sensitive, descriptions: descriptions)
     }
 
-    private static func assignDescriptionIDs(_ descriptions: inout [Description], rules: [MappingRule],
-                                             reserving identifiers: [String]) throws {
+    private static func assignDescriptionIDs(_ descriptions: inout [Description], rules: [MappingRule]) throws {
         let labels = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0.exportIDLabel ?? $0.name) })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        var occupied = Set(identifiers)
+        var occupied = Set<String>()
         var candidates: [(index: Int, base: String, rule: String, criteria: String)] = []
         for (index, row) in descriptions.enumerated() {
             // dcm2bids substitutes matching IDs even in ordinary sidecar_changes
@@ -275,31 +274,66 @@ enum NativeDcm2BidsExport {
                 if case .array(let array) = value { values = array } else { values = [value] }
                 for case .string(let literal) in values { occupied.insert(literal) }
             }
-            var label = (labels[row.ruleID] ?? "").folding(options: .diacriticInsensitive,
-                locale: Locale(identifier: "en_US_POSIX")).lowercased()
-            if row.echo != nil {
-                // The default Review name can end in the example image's "(e1)".
-                label = label.replacingOccurrences(of: #"\s+\(e[0-9]+\)$"#, with: "", options: .regularExpression)
-            }
-            var base = label.replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-            if base.isEmpty { base = row.datatype + "_" + row.suffix.lowercased() }
-            if let echo = row.echo, !base.hasSuffix("_echo" + echo) { base += "_echo" + echo }
+            let base = readableID(labels[row.ruleID] ?? "", fallback: row.datatype + "_" + row.suffix.lowercased(),
+                                  echoes: [row.echo])
             let criteria = String(decoding: try encoder.encode(row.criteria), as: UTF8.self)
             candidates.append((index, base, row.ruleID, criteria))
         }
         let bases = Set(candidates.map(\.base))
         // Give identical names a reproducible tie-breaker even when the import or rule order changes.
         for candidate in candidates.sorted(by: { ($0.base, $0.rule, $0.criteria) < ($1.base, $1.rule, $1.criteria) }) {
-            var id = candidate.base
-            var number = 2
-            while occupied.contains(id) || (id != candidate.base && bases.contains(id)) {
-                id = candidate.base + "_" + String(number)
-                number += 1
-            }
-            descriptions[candidate.index].id = id
-            occupied.insert(id)
+            descriptions[candidate.index].id = uniqueID(candidate.base, bases: bases, occupied: &occupied)
         }
+    }
+
+    private static func readableID(_ name: String, fallback: String, echoes: Set<String?>) -> String {
+        var label = name.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX")).lowercased()
+        if echoes.contains(where: { $0 != nil }) {
+            // Review can initialize the rule name from an example image ending in "(e1)".
+            label = label.replacingOccurrences(of: #"\s+\(e[0-9]+\)$"#, with: "", options: .regularExpression)
+        }
+        var base = label.replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if base.isEmpty { base = fallback }
+        if echoes.count == 1, let echo = echoes.compactMap({ $0 }).first, !base.hasSuffix("_echo" + echo) {
+            base += "_echo" + echo
+        }
+        return base
+    }
+
+    private static func uniqueID(_ base: String, bases: Set<String>, occupied: inout Set<String>) -> String {
+        var id = base
+        var number = 2
+        while occupied.contains(id) || (id != base && bases.contains(id)) {
+            id = base + "_" + String(number)
+            number += 1
+        }
+        occupied.insert(id)
+        return id
+    }
+
+    private static func fieldmapIdentifiers(for links: [DescriptionLink], descriptions: [Description],
+                                            rules: [MappingRule]) -> [String] {
+        let names = Dictionary(uniqueKeysWithValues: rules.map { ($0.id, $0.name) })
+        let candidates = links.map { link in
+            let sources = link.source.map { descriptions[$0] }
+            let byRule = Dictionary(grouping: sources, by: \.ruleID)
+            let parts = byRule.map { ruleID, rows in
+                readableID(names[ruleID] ?? "", fallback: "fieldmap", echoes: Set(rows.map(\.echo)))
+            }
+            let base = Set(parts).sorted().joined(separator: "_and_")
+            let sourceIDs = sources.compactMap(\.sourceID).sorted().joined(separator: "+")
+            let targetIDs = link.target.compactMap { descriptions[$0].id }.sorted().joined(separator: "+")
+            return (base: base, sources: sourceIDs, targets: targetIDs)
+        }
+        // dcm2bids expands literal sidecar values that coincide with a standard description id.
+        var occupied = Set(descriptions.compactMap(\.id))
+        let bases = Set(candidates.map(\.base))
+        var result = Array(repeating: "", count: links.count)
+        for index in candidates.indices.sorted(by: { candidates[$0] < candidates[$1] }) {
+            result[index] = uniqueID(candidates[index].base, bases: bases, occupied: &occupied)
+        }
+        return result
     }
 
     /// Resolved filename wildcards need extra criteria only if matching scans have different

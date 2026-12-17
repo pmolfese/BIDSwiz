@@ -6,6 +6,11 @@
 #  protection within the United States (17 U.S.C. § 105). International copyrights
 #  may apply.
 
+# An explicit "sh scripts/build.sh" bypasses the zsh shebang.
+if [ -z "${ZSH_VERSION:-}" ]; then
+  exec /bin/zsh "$0" "$@"
+fi
+
 set -euo pipefail
 cd "${0:A:h:h}"
 if ! xcrun --sdk macosx --find swiftc >/dev/null 2>&1; then
