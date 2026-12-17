@@ -82,8 +82,10 @@ enum NativeImport {
                 }
             } else { files.append(root) }
         }
-        return try NativeBulkImport.index(files: files, directFolder: directFolder, paths: paths, cache: cacheURL, output: output,
+        var workspace = try NativeBulkImport.index(files: files, directFolder: directFolder, paths: paths, cache: cacheURL, output: output,
                                           executable: executable, notices: notices, progress: progress)
+        try NativePhysiology.discover(files: files, cache: cacheURL, workspace: &workspace)
+        return workspace
     }
     static func suggest(_ workspace: inout ImportWorkspace) {
         let output = NSString(string: workspace.outputDirectory).expandingTildeInPath

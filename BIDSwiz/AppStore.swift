@@ -14,10 +14,15 @@ import Darwin
 @MainActor final class ConfigurationFormatPicker: NSObject {
     let menu = NSPopUpButton()
     let note = NSTextField(wrappingLabelWithString: "")
-    let script = NSButton(checkboxWithTitle: "Save example .zsh script", target: nil, action: nil)
+    let script = NSButton(checkboxWithTitle: "Save a companion script", target: nil, action: nil)
+    let language = NSPopUpButton()
     weak var panel: NSSavePanel?
     enum Format: Int { case native, dcm2bids, heudiconv }
     var format: Format { Format(rawValue: menu.indexOfSelectedItem) ?? .native }
+    var companion: ExternalCommand.ScriptLanguage? {
+        guard format != .native, script.state == .on else { return nil }
+        return language.indexOfSelectedItem == 0 ? .python : .zsh
+    }
 
     init(panel: NSSavePanel) {
         self.panel = panel
@@ -26,17 +31,29 @@ import Darwin
         menu.setAccessibilityLabel("Configuration format")
         menu.target = self
         menu.action = #selector(formatChanged)
+        language.addItems(withTitles: ["Python 3 (.py)", "zsh (.zsh)"])
+        language.setAccessibilityLabel("Companion script language")
+        script.target = self
+        script.action = #selector(scriptChanged)
         let row = NSStackView(views: [NSTextField(labelWithString: "Format"), menu])
-        let accessory = NSStackView(views: [row, script, note])
+        let scriptRow = NSStackView(views: [script, language])
+        let accessory = NSStackView(views: [row, scriptRow, note])
         accessory.orientation = .vertical
         accessory.alignment = .leading
+        accessory.spacing = 10
+        accessory.edgeInsets = NSEdgeInsets(top: 14, left: 24, bottom: 14, right: 24)
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.textColor = .secondaryLabelColor
-        note.preferredMaxLayoutWidth = 400
-        accessory.setFrameSize(NSSize(width: 430, height: 107))
+        note.preferredMaxLayoutWidth = 504
+        note.widthAnchor.constraint(equalToConstant: 504).isActive = true
+        accessory.widthAnchor.constraint(equalToConstant: 552).isActive = true
+        accessory.setFrameSize(NSSize(width: 552, height: 130))
+        panel.contentMinSize = NSSize(width: max(panel.contentMinSize.width, 580), height: panel.contentMinSize.height)
         panel.accessoryView = accessory
         formatChanged()
     }
+
+    @objc private func scriptChanged() { language.isEnabled = script.state == .on }
 
     @objc private func formatChanged() {
         guard let panel else { return }
@@ -46,6 +63,8 @@ import Darwin
             break
         }
         script.isHidden = format == .native
+        language.isHidden = format == .native
+        scriptChanged()
         let suffix: String
         switch format {
         case .native:
@@ -92,6 +111,12 @@ final class ImportCache {
     var selectedSeriesID: String? { selectedSeriesIDs.count == 1 ? selectedSeriesIDs.first : nil }
     @Published var reviewNavigation: ReviewNavigation?
     @Published var page = "Import"
+    @Published private(set) var physiologyRequested = false
+
+    func revealPhysiology() {
+        physiologyRequested = true
+        page = "Physiology"
+    }
     private var importCache: ImportCache?
     var importDirectory: URL? { importCache?.directory }
 
@@ -143,7 +168,8 @@ final class ImportCache {
     var reviewCount: Int { assessments.filter { $0.status == "Needs review" }.count }
     var canConvert: Bool {
         !busy && includedCount > 0 && reviewCount == 0 && !workspace.outputDirectory.isEmpty &&
-            NativeConversion.studyLabelIssues(workspace, assessments).isEmpty
+            NativeConversion.studyLabelIssues(workspace, assessments).isEmpty &&
+            NativePhysiology.issue(workspace, assessments, config.physiologyTiming) == nil
     }
 
     private var pendingLabelRefresh: Task<Void, Never>?
@@ -208,8 +234,30 @@ final class ImportCache {
         panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = true
         present(panel) { response in if response == .OK { self.importURLs(panel.urls) } }
     }
+    func chooseRecordings() {
+        let panel = NSOpenPanel()
+        panel.title = "Add physiology or eye-tracking recordings"
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        present(panel) { response in if response == .OK { self.attachRecordings(panel.urls) } }
+    }
+
+    func attachRecordings(_ urls: [URL]) {
+        guard !busy, !urls.isEmpty else { return }
+        guard let cache = importDirectory else { error = "Import the corresponding DICOM study first."; return }
+        perform("attachPhysio", title: "Adding recordings…", extra: ["paths": urls.map(\.path), "cacheDirectory": cache.path]) { response in
+            if let workspace = response.workspace { self.workspace = workspace; self.page = "Physiology" }
+        }
+    }
+
     func importURLs(_ urls: [URL]) {
         guard !urls.isEmpty, !busy else { return }
+        if urls.allSatisfy({ NativePhysiology.isWaveform($0) || NativePhysiology.isTable($0) ||
+            $0.lastPathComponent.hasSuffix("_physio.json") || $0.lastPathComponent.lowercased() == "supplementary" ||
+            ["edf", "asc", "1d", "tsv"].contains($0.pathExtension.lowercased()) }) {
+            attachRecordings(urls)
+            return
+        }
         if !workspace.series.isEmpty {
             let alert = NSAlert()
             alert.messageText = "Replace the current import?"
@@ -226,6 +274,7 @@ final class ImportCache {
             if var workspace = response.workspace {
                 workspace.bidsVersion = self.workspace.bidsVersion
                 self.importCache = cache
+                self.physiologyRequested = false
                 self.workspace = workspace
                 self.selectedSeriesIDs = Set(workspace.series.prefix(1).map(\.id))
                 self.conversionReport = nil
@@ -336,15 +385,15 @@ final class ImportCache {
         present(panel) { response in
             guard response == .OK, let url = panel.url else { return }
             do {
-                let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 switch format.format {
                 case .dcm2bids:
                     let external = try NativeDcm2BidsExport.make(self.config, workspace: self.workspace)
-                    try ExternalCommand.dcm2bids.save(encoder.encode(external), to: url, includeScript: format.script.state == .on)
+                    try ExternalCommand.dcm2bids.save(external.encoded(), to: url, companion: format.companion)
                 case .heudiconv:
                     let heuristic = try NativeHeuDiConvExport.make(self.config, workspace: self.workspace)
-                    try ExternalCommand.heudiconv.save(Data(heuristic.utf8), to: url, includeScript: format.script.state == .on)
+                    try ExternalCommand.heudiconv.save(Data(heuristic.utf8), to: url, companion: format.companion)
                 case .native:
+                    let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                     try encoder.encode(self.config).write(to: url, options: .atomic)
                     self.configurationURL = url.path; self.dirty = false; self.remember(url)
                 }

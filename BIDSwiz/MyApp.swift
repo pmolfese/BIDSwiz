@@ -10,11 +10,21 @@ import SwiftUI
 @main struct MyApp: App {
     @NSApplicationDelegateAdaptor(QuitDelegate.self) private var quitDelegate
 
+    @StateObject private var batch = BatchQueue()
+    @Environment(\.openWindow) private var openWindow
+
     var body: some Scene {
         WindowGroup {
             ContentView()
         }
         .defaultSize(width: 1280, height: 850)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Batch conversion…") { openWindow(id: "batch") }.keyboardShortcut("b")
+            }
+        }
+        Window("Batch conversion", id: "batch") { BatchView(queue: batch).frame(minWidth: 660, minHeight: 380) }
+            .defaultSize(width: 780, height: 500)
         Settings {
             ConverterSettingsView()
         }

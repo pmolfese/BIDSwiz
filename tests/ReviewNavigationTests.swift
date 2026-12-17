@@ -18,6 +18,15 @@ import SwiftUI
         }
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        let queue = BatchQueue()
+        queue.protocolURL = URL(fileURLWithPath: "/example.bidswiz.json")
+        queue.output = URL(fileURLWithPath: "/bids")
+        queue.rows = [.init(input: URL(fileURLWithPath: "/one")), .init(input: URL(fileURLWithPath: "/two"))]
+        precondition(!queue.ready)
+        queue.rows[0].participant = "001"; queue.rows[1].participant = "001"
+        precondition(!queue.ready)
+        queue.rows[1].session = "02"
+        precondition(queue.ready)
         let store = AppStore()
         for i in 0..<16 {
             store.workspace.series.append(DICOMSeries(id: String(i), studyID: "study", number: String(i),
@@ -27,6 +36,10 @@ import SwiftUI
         store.config.rules = [MappingRule(name: "Original rule", conditions: [MatchCondition(value: "Synthetic")])]
         store.assessments = NativeRules.assess(store.workspace, store.config)
         store.selectedSeriesIDs = ["1"]
+        let preference = PhysiologyView.preferenceKey
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: preference)
+        defaults.set(false, forKey: preference)
         let host = NSHostingView(rootView: ContentView(store: store))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 850),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -47,14 +60,34 @@ import SwiftUI
         }
         Task { @MainActor in
             await settle()
-            for (digit, page) in [("4", "Output"), ("3", "Associations"), ("2", "Review series"), ("1", "Import")] {
+            @MainActor func navigate(_ digit: String, _ page: String) async {
                 let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, characters: digit, charactersIgnoringModifiers: digit, isARepeat: false,
-                    keyCode: UInt16(17 + Int(digit)!))!
+                    keyCode: digit == "5" ? 23 : UInt16(17 + Int(digit)!))!
                 _ = window.performKeyEquivalent(with: key)
                 await settle()
                 precondition(store.page == page, "Command-\(digit) should navigate to \(page)")
+            }
+            await navigate("4", "Output")
+            await navigate("3", "Associations")
+            defaults.set(true, forKey: preference)
+            await settle()
+            await navigate("3", "Physiology")
+            defaults.set(false, forKey: preference)
+            await settle()
+            precondition(store.page == "Review series")
+            store.workspace.physiology = [PhysioRecording(acquisitionID: "1", channel: "cardiac",
+                file: URL(fileURLWithPath: "/tmp/test.1D"), originalName: "test.1D")]
+            await settle()
+            await navigate("3", "Physiology")
+            store.workspace.physiology = []
+            await settle()
+            precondition(store.page == "Review series")
+            store.revealPhysiology()
+            await settle()
+            for (digit, page) in [("5", "Output"), ("4", "Associations"), ("3", "Physiology"), ("2", "Review series"), ("1", "Import")] {
+                await navigate(digit, page)
             }
             store.page = "Review series"
             await settle()
@@ -160,17 +193,30 @@ import SwiftUI
             let panel = NSSavePanel()
             panel.nameFieldStringValue = "Rest protocol.bidswiz.json"
             let format = ConfigurationFormatPicker(panel: panel)
+            panel.beginSheetModal(for: window) { _ in }
+            await settle()
             precondition(format.script.isHidden && format.script.state == .off)
             format.menu.selectItem(at: 1)
             format.menu.sendAction(format.menu.action!, to: format.menu.target)
             precondition(!format.script.isHidden && format.script.state == .off && format.format == .dcm2bids && panel.nameFieldStringValue == "Rest protocol.dcm2bids.json")
+            await settle()
+            precondition(panel.frame.width >= 550 && panel.accessoryView!.bounds.width >= 550,
+                         "The presented save sheet must fit the padded controls")
+            precondition(format.companion == nil && !format.language.isEnabled)
+            format.script.performClick(nil)
+            precondition(format.companion == .python && format.language.isEnabled)
+            format.language.selectItem(at: 1)
+            precondition(format.companion == .zsh)
+            precondition(panel.accessoryView!.fittingSize.width >= 550)
             format.menu.selectItem(at: 2)
             format.menu.sendAction(format.menu.action!, to: format.menu.target)
             precondition(format.format == .heudiconv && panel.nameFieldStringValue == "Rest protocol.py")
             precondition(panel.allowedContentTypes.first?.preferredFilenameExtension == "py")
             format.menu.selectItem(at: 0)
             format.menu.sendAction(format.menu.action!, to: format.menu.target)
-            precondition(format.format == .native && panel.nameFieldStringValue == "Rest protocol.bidswiz.json")
+            precondition(format.companion == nil && format.language.isHidden && format.format == .native && panel.nameFieldStringValue == "Rest protocol.bidswiz.json")
+            panel.cancel(nil)
+            await settle()
             store.workspace.series = [DICOMSeries(id: "fresh", studyID: "study", number: "1", name: "Synthetic",
                 headers: ["SeriesDescription": "Synthetic"], warnings: [], decision: "rule",
                 reason: "", volumeEvidence: "")]
@@ -213,6 +259,7 @@ import SwiftUI
             await settle()
             precondition(store.assessments.allSatisfy { $0.output?.entities["dir"] == "jneg" && $0.ruleID == fmap.id })
             print("Passed review navigation, association membership, keyboard deletion, and bulk filename checks.")
+            defaults.set(previous, forKey: preference)
             app.terminate(nil)
         }
         app.run()

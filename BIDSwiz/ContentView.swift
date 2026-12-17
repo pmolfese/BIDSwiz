@@ -10,6 +10,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var store: AppStore
 
     init(store: AppStore? = nil) {
@@ -17,7 +18,13 @@ struct ContentView: View {
     }
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
     @State private var dropTargeted = false
-    private let pages = ["Import", "Review series", "Associations", "Output"]
+    @AppStorage(PhysiologyView.preferenceKey) private var alwaysShowPhysiology = false
+    private var showsPhysiology: Bool {
+        alwaysShowPhysiology || store.physiologyRequested || store.workspace.physiology?.isEmpty == false
+    }
+    private var pages: [String] {
+        ["Import", "Review series"] + (showsPhysiology ? ["Physiology"] : []) + ["Associations", "Output"]
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
@@ -32,31 +39,32 @@ struct ContentView: View {
                     Divider()
                     Button("Import configuration…") { store.chooseConfiguration() }
                 } label: { Label(store.config.name + (store.dirty ? " •" : ""), systemImage: "slider.horizontal.3") }.frame(maxWidth: 260)
+                Button("Batch…") { openWindow(id: "batch") }.help("Batch conversion (⌘B)")
                 Button("Save configuration…") { store.saveConfiguration() }
                 Button { store.showSettings = true } label: { Image(systemName: "gearshape") }.help("Protocol configuration settings")
             }.padding(18).background(.bar)
             Divider()
             HStack(spacing: 10) {
-                ForEach(pages.indices, id: \.self) { index in
-                    let current = pages[index] == store.page
+                ForEach(Array(pages.enumerated()), id: \.element) { index, page in
+                    let current = page == store.page
                     if index > 0 {
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
                     }
-                    Button { store.page = pages[index] } label: {
+                    Button { store.page = page } label: {
                         HStack {
                             Text(String(index + 1)).font(.caption.bold()).monospacedDigit()
                                 .frame(width: 21, height: 21)
                                 .background(current ? Color.accentColor : Color.secondary.opacity(0.12), in: Circle())
                                 .foregroundStyle(current ? Color.white : Color.secondary)
-                            Text(pages[index]).fontWeight(current ? .semibold : .regular)
+                            Text(page).fontWeight(current ? .semibold : .regular)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                         .background(current ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                        .help("\(pages[index]) (⌘\(index + 1))")
-                        .accessibilityLabel("Step \(index + 1) of \(pages.count), \(pages[index])")
+                        .help("\(page) (⌘\(index + 1))")
+                        .accessibilityLabel("Step \(index + 1) of \(pages.count), \(page)")
                         .accessibilityAddTraits(current ? .isSelected : [])
                 }
                 if let index = pages.firstIndex(of: store.page) {
@@ -77,7 +85,7 @@ struct ContentView: View {
                 // Keep them alive for this import while another step is visible.
                 if !store.workspace.series.isEmpty {
                     let reviewing = store.page == "Review series"
-                    ReviewView(store: store)
+                    ReviewView(store: store, showAddPhysiology: !showsPhysiology)
                         .id(store.importDirectory)
                         .opacity(reviewing ? 1 : 0)
                         .disabled(!reviewing)
@@ -90,6 +98,7 @@ struct ContentView: View {
                         ContentUnavailableView("No series to review", systemImage: "tray",
                                                description: Text("Choose DICOM files or folders on the Import page."))
                     }
+                case "Physiology": PhysiologyView(store: store)
                 case "Associations": AssociationsView(store: store)
                 case "Output": OutputView(store: store)
                 default: ImportView(store: store)
@@ -106,21 +115,15 @@ struct ContentView: View {
                 }
             }.padding(12).background(.bar)
         }.frame(minWidth: 1120, minHeight: 720).disabled(store.busy)
+        .onChange(of: pages) { _, steps in
+            if !steps.contains(store.page) { store.page = store.workspace.series.isEmpty ? "Import" : "Review series" }
+        }
         .onChange(of: bidsVersion, initial: true) { _, _ in syncSchema() }
         .onChange(of: store.busy) { _, busy in if !busy { syncSchema() } }
-        .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor, lineWidth: 4).padding(5).allowsHitTesting(false) } }
+        .overlay { if dropTargeted && store.page != "Physiology" { RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor, lineWidth: 4).padding(5).allowsHitTesting(false) } }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
-            guard !store.busy else { return false }
-            let group = DispatchGroup(), collector = DropCollector()
-            for provider in providers {
-                group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) { collector.add(url) }
-                    else if let url = item as? URL { collector.add(url) }
-                    group.leave()
-                }
-            }
-            group.notify(queue: .main) { store.importURLs(collector.urls) }; return true
+            guard !store.busy, store.page != "Physiology" else { return false }
+            return DropCollector.load(providers, completion: store.importURLs)
         }
         .sheet(isPresented: $store.showSettings) { ProtocolSettingsView(store: store) }
         .sheet(isPresented: $store.showImportWarnings) {
@@ -149,6 +152,22 @@ struct ContentView: View {
 }
 
 final class DropCollector: @unchecked Sendable {
+    static func load(_ providers: [NSItemProvider], completion: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !files.isEmpty else { return false }
+        let group = DispatchGroup(), collector = DropCollector()
+        for provider in files {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) { collector.add(url) }
+                else if let url = item as? URL { collector.add(url) }
+            }
+        }
+        group.notify(queue: .main) { MainActor.assumeIsolated { completion(collector.urls) } }
+        return true
+    }
+
     private let lock = NSLock()
     private var values: [URL] = []
     func add(_ url: URL) { lock.lock(); values.append(url); lock.unlock() }
@@ -178,12 +197,14 @@ struct ImportView: View {
 
 struct ReviewView: View {
     @ObservedObject var store: AppStore
+    let showAddPhysiology: Bool
     var body: some View {
         HSplitView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) { Text("Review series").font(.title2.bold()); Text("\(store.workspace.series.count) series · \(store.workspace.studies.count) studies").foregroundStyle(.secondary) }
                     Spacer()
+                    if showAddPhysiology { Button("Add physiology…") { store.revealPhysiology() } }
                     Button("Exclude") { store.setSelectionDecision("exclude") }.disabled(store.selectedSeriesIDs.isEmpty)
                         .help("Exclude the selected acquisitions (Delete)")
                     Button("Replace import…") { store.chooseInputs() }

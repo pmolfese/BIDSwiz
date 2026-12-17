@@ -1,121 +1,93 @@
+<p align="center">
+  <img src="BIDSwiz/Assets.xcassets/AppIcon.appiconset/icon-256.png" width="112" height="112" alt="BIDSwiz app icon">
+</p>
+
 # BIDSwiz
 
-A native SwiftUI macOS development app for reviewing MRI DICOM series and converting the included acquisitions to BIDS with an installed `dcm2niix`.
+Turn a folder of MRI DICOMs into a BIDS dataset you can inspect before you write a single file to your study directory. Drop a scan session into BIDSwiz, check what each series will be called, and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
 
-## Run this build
+![BIDSwiz Review series showing a three-echo resting-state run, its reverse blips, volume counts, and the SeriesDescription rule that matches all three BOLD echoes](docs/images/review.png)
 
-The built app is at **`.build/BIDSwiz.app`**. Open it in Finder, or run:
+*Meet the Cedar Rest Pilot, a fictional study used throughout this tour. All study labels, scan descriptions, and paths are synthetic. Only the three center slices in the scan preview come from an example EPI.*
+
+## Try it on your Mac
+
+You’ll need **macOS 14 or later**, Xcode or the macOS Command Line Tools, and a local installation of **dcm2niix** for DICOM conversion. Build from a checkout with the commands below. The build script signs the app locally.
 
 ```sh
+git clone https://github.com/pmolfese/BIDSwiz.git
+cd BIDSwiz
+./scripts/build.sh
 open .build/BIDSwiz.app
 ```
 
-1. Use the protocol menu → **Import configuration…** to load a BIDSwiz or dcm2bids JSON (including JSON stored in a .txt file), or start with an empty protocol.
-2. Drop a DICOM folder, multiple folders, `.zip`, `.tar`, `.tgz`, or `.tar.gz` into the window. The file chooser also works. A new import replaces the current review and opens **Review series**. Use **Back** and **Next** in the top step bar or jump directly with **⌘1** (Import), **⌘2** (Review series), **⌘3** (Associations), and **⌘4** (Output).
-3. In **Review series**, complete assignments are included by default. Command-click or Shift-click to select multiple rows. To rename them together, choose a shared filename field, enter its new label, and press **Return** or click **Apply to … scans**. For example, setting **dir** to **blip** gives the selected filenames `dir-blip`. **Exclude** or Delete keeps the selected rows visible and removes them from export. Select excluded rows to restore their default decisions. Blue marks show the affected scans while you edit a rule. Press **Return** in a rule field to apply the current rule to the matching scans.
-4. In **Associations**, automatic matching pairs an included reverse-blip acquisition with included functional or diffusion runs in the same study when the scanner descriptions match after removing blip and direction labels. Available phase-encoding metadata must agree with the reversal. New protocols use one estimate per matching echo. Each blip links to the BOLD or diffusion files with the same echo index. Select **Share one estimate across echoes** when all echoes use the same correction. Older BIDSwiz protocols without a saved preference default to **Match corresponding echoes**. Ambiguous cases can be linked manually. Saved recipes and one-time associations take precedence. Select an association to highlight its correction sources and targets. Press **Delete** to remove the selected link. Automatic links are dismissed for this import. Deleting a protocol recipe edits the active configuration.
-5. Use the eye beside a scan in **Review series** or **Output** to see the X, Y and Z center slices of its first volume. Previews read the NIfTI cached at import. The info button beside each filename in **Output** explains the planned filename against your selected MRI filename schema. Choose a destination in **Output**. Valid participant and session labels apply immediately. Edit them directly, or leave the session empty. Suggestions use unused numeric participant labels; **Next session** checks the selected participant's existing sessions. These suggestions never establish identity.
-6. Click **Finalize BIDS export**. All unresolved series must first be mapped, explicitly included where appropriate, or excluded. Repeated assignments receive unused run numbers automatically; existing files are preserved.
-7. **Save configuration…** offers BIDSwiz JSON, dcm2bids 3.x JSON, and a HeuDiConv Python heuristic. Both external files include an example command. Select **Save example .zsh script** to also save a runnable example beside the configuration. This option starts off. The native format retains minimum-volume expectations, sidecar overrides, association recipes, and the default destination. Manual exclusions, study assignments and per-series overrides are not stored in that configuration.
+Drop a DICOM folder into **Import**. BIDSwiz finds dcm2niix on your PATH or in the usual Homebrew locations. If you keep it elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 
-The gear button opens protocol configuration settings, including rules without current matches. Open **BIDSwiz → Settings…** (**⌘,**) to choose the dcm2niix executable and target BIDS version. BIDS 1.11.2 (default) and 1.10.0 MRI filename rules ship with the app and work offline. Select the dataset’s declared version when adding scans to an existing dataset. **Official schema JSON** opens the upstream download for the selected release. The MRI tables shipped in `BIDSwiz/Resources` can be reproduced from that JSON with `python3 scripts/extract-filename-schema.py schema.json`.
+## From the scanner to a dataset
 
-**dcm2niix** converts the whole selection once into a local review cache. For a single DICOM folder, dcm2niix reads the files in place. A single archive is extracted first. Multiple selections, folders beyond the converter’s search depth, and trees requiring file filtering use temporary staging. Each MR image gets a review row, including separate echoes or image parts. BIDSwiz reads its volume count from the NIfTI header. Export publishes the included images with their assigned names, sidecars, and applicable gradients.
+**Import once.** Drop a study folder or a ZIP, tar, or tgz archive. For a typical single folder, dcm2niix reads the DICOMs in place. BIDSwiz keeps the converted images in a local review cache, ready for previews and export.
 
-Automatic discovery uses the app’s PATH in order, then `/opt/homebrew/bin` and `/usr/local/bin` for Finder launches. A custom selection is saved on this Mac across protocols; **Use automatic discovery** restores the default. Settings shows the resolved path and offers **Check version**. The Output panel shows when the reviewed images are ready for export.
+<details>
+<summary>See the Import panel</summary>
 
-**Guided review:** orange review messages explain what is missing and offer a button to reach the relevant control; their question-mark bubbles show the same instructions. Changing a match header copies that header's value from the selected series; a missing header clears the value and explains the absence. Configuration Settings remains a manual editor when there is no selected-series context.
+![Import panel with a drop area for DICOM folders or archives and a file chooser](docs/images/import.png)
 
-**Progress:** discovery and archive extraction show an activity indicator; bulk import shows progress from dcm2niix. Export shows included series completed/total. Staging, sidecar checks and output publication have their own status. If the converter has not reported a fraction, its indicator remains indeterminate; there is no simulated progress or time estimate.
+</details>
 
-**MRI suggestions:** MPRAGE/SPGR/T1/T1w → anatomical T1w; T2/T2w → anatomical T2w; FLAIR → FLAIR; BOLD/fMRI/rest → functional bold; DWI/DTI/diffusion → dwi; explicit blip/TOPUP/PEPOLAR or named spin-echo EPI with a direction → fmap/epi. T2*/T2star is a BOLD candidate requiring review; anatomical T2starw remains a manual option. Generic GRE fieldmap labels require choosing a subtype. AP/PA alone does not establish a fieldmap, and derived ADC/FA maps are suggested for exclusion. Tasks are inferred only from an explicit `task-...` or rest label; otherwise fill them in. A complete suggestion is included automatically. Missing required labels and conflicting assignments appear in review. Applying a suggestion creates an exact-header rule that can be edited and saved.
+**Review what you acquired.** Each row shows a series, its volume count, and its inclusion status. In **Match scans**, one rule can pick up every echo of a resting-state run. In **Name files**, give the run a task label such as `rest`. BIDSwiz keeps the echoes distinct. Command-click several rows to edit their labels together, or press Delete to exclude them from export.
 
-## Build and test
+Click the **eye** beside a series to see the center of its first volume in three planes. It’s a quick way to check which scan you’re labeling.
 
-Requirements for building: macOS 14+ and Xcode. The app itself has **no Python or Rust dependency**. Install/select `dcm2niix` for DICOM import.
+<img src="docs/images/scan-preview.png" width="550" alt="Native scan preview with three grayscale EPI center slices in the X, Y, and Z voxel directions">
 
-```sh
-./scripts/build.sh
-./scripts/test-native.sh
-```
+**Bring the recordings along.** The optional **Physiology** step picks up supported ECG and respiration files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Assign the BOLD run and check the sampling rate and start time. One recording can accompany all echoes of that run.
 
-The build compiles the Swift application for the host architecture and ad-hoc signs `.build/BIDSwiz.app`.
+<details>
+<summary>See the Physiology panel</summary>
 
-The Xcode project also builds directly for **My Mac**. App Sandbox is disabled for this development build so the app can invoke the selected converter and read selected folder trees. dcm2niix is not bundled or downloaded automatically.
+![Physiology panel with a recording drop area, editable timing, and cardiac and respiratory traces assigned to series 4](docs/images/physiology.png)
 
-Native tests generate synthetic DICOM files directly in Swift. They exercise converted sidecars, NIfTI headers and previews, grouping, exclusions, archive safety, rules, run allocation, converter discovery, and actual dcm2niix conversion when an installation is found. Set `BIDSWIZ_DCM2NIIX` to another executable to run that integration check. The legacy Python backend, tests, and demo generator have been removed; the application and test suite do not require Python.
+</details>
 
-## Image reading
+**Check the blip pairing.** In **Associations**, select a link to highlight the correction source and the scan it applies to. Here, the reverse-blip echo 2 corrects BOLD echo 2. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
 
-BIDSwiz uses dcm2niix JSON sidecars for scanner metadata. Its Swift NIfTI-1 reader adapts afni_swift under the BIDSwiz government-work notice. Import reads the first 348 decompressed bytes to count volumes. A preview streams scalar voxels from the first volume, applies the NIfTI scaling, and displays the center planes at their voxel spacing.
+![Associations panel with the automatic echo 2 link selected and its correction source and BOLD target highlighted](docs/images/associations.png)
 
-BIDSwiz imports ZIP, tar, and gzip-compressed tar archives with macOS `/usr/bin/tar`. BIDSwiz takes a private snapshot of the selected archive so it can check its contents and extract from the same data. This uses a filesystem clone where available and a compressed-file copy elsewhere. The importer writes regular files into a private staging directory and limits each import to 100 GiB of expanded data and 300,000 archive entries across all selected archives. See the [third-party notices](THIRD_PARTY_NOTICES.md) for the shipped dependencies and attributions.
+**See the filenames before export.** Set the participant and optional session in **Output**. Check paths such as `sub-017_ses-01_task-rest_echo-2_bold.nii.gz`, or click the info button to see how a name follows the selected BIDS schema. **Finalize BIDS export** writes the included images, sidecars, and selected recordings. A second visit for the same participant keeps their existing row and custom columns in `participants.tsv`.
 
-## Automatic runs
+<details>
+<summary>See the Output panel</summary>
 
-Scans with the same participant, session, datatype, suffix and other entities receive distinct `run-01`, `run-02`, etc., ordered by series number and UID. T1w and T2w have separate run sequences. Distinct tasks, acquisitions, directions and echoes also remain separate. Repeated explicit run preferences are advanced automatically; unused explicit preferences are reserved. Existing `.nii`, `.nii.gz`, `.json`, `.bval`, and `.bvec` files reserve their numerical run regardless of zero-padding. An existing unnumbered acquisition reserves the first run.
+![Output panel with participant 017, session 01, and the planned anatomical, fieldmap, and functional files](docs/images/output.png)
 
-Assigned runs appear in the review/output filenames. They belong to the current conversion plan and do not modify saved rules. Conversion reassesses the destination before staging and still refuses any file that appears during publication. Repeated series are different from conflicting rules: rules assigning different outcomes still require review. Rules that specify identical action, assignment (apart from run preference), minimum and sidecar overrides can match together.
+</details>
 
-New rules default to exact SeriesDescription matching, falling back to ProtocolName only when the description is missing. This avoids assigning every scan in a study through a shared ProtocolName. Existing configurations are not silently rewritten. A rule whose assignment disagrees with the naming suggestion shows an actionable review warning; Include can acknowledge an intentional assignment.
+## Keep the protocol. Choose the converter.
 
-## Configuration format (v1)
+Use **Save configuration…** after review. Choose the format that fits the next person who will run it.
 
-```json
-{
-  "schemaVersion": 1,
-  "name": "My MRI protocol",
-  "defaultOutputDirectory": "~/Studies/MyStudy_BIDS",
-  "rules": [{
-    "id": "t1",
-    "name": "T1 anatomy",
-    "conditions": [{
-      "field": "SeriesDescription",
-      "operation": "equals",
-      "value": "t1_mprage",
-      "caseSensitive": true
-    }],
-    "action": "include",
-    "output": {"datatype": "anat", "suffix": "T1w", "entities": {}},
-    "sidecarOverrides": {},
-    "blockedReasons": []
-  }],
-  "associationRules": []
-}
-```
+| Format | Use it for |
+| --- | --- |
+| **BIDSwiz** · `.bidswiz.json` | Reopen the editable protocol or batch-convert the next set of participants. Keeps review settings, association recipes, and protocol-level physiology timing. |
+| **dcm2bids 3.x** · `.dcm2bids.json` | Run your MRI mappings with dcm2bids. The export carries supported match criteria and blip links, including active automatic matches. The optional companion script scopes B0 identifiers to each session. |
+| **HeuDiConv** · `.py` | Run the MRI protocol as a Python heuristic. It groups echoes by acquisition, names them from the converted images, and writes the corresponding B0 links. |
 
-**Match scans** compares headers using `equals`, `glob`, or `contains`. Choose **All conditions (AND)** or **Any condition (OR)**. Older protocols use AND. **Name files** controls the BIDS datatype, suffix, and filename labels. The segmented control stays visible while the inspector scrolls. Complete suggestions apply when no rule matches. Conflicting rules or incomplete assignments require review. A rule entity may use `*` to resolve a label for each matched image. BIDSwiz uses explicit scanner labels, echo indices, image components, and available sidecar metadata. Default filenames omit the component for magnitude-only scans and include direction on EPI fieldmaps or to distinguish otherwise matching functional or diffusion scans. Complex components retain their labels. Explicit configuration labels and requested wildcards take precedence. Repeated multi-echo acquisitions share a run number across echoes. BOLD filenames use `echo-1`, `echo-2`, etc. For EPI fieldmaps and diffusion images, BIDSwiz distinguishes echoes in the acquisition label (for example `acq-meEcho2`). A rule can set `minimumVolumes`; unknown or below-minimum counts require review until explicitly included or excluded. Header timing values are DICOM values (typically milliseconds), whereas `sidecarOverrides` must use BIDS units (seconds where specified).
+<img src="docs/images/export-formats.png" width="552" alt="Save configuration controls with dcm2bids selected and an optional Python 3 companion script enabled">
 
-Indexed fields: ProtocolName, SeriesDescription, ImageType (backslash-separated), Modality, Manufacturer, SequenceName, ScanningSequence, SequenceVariant, MRAcquisitionType, EchoTime, RepetitionTime, FlipAngle, EchoNumbers, SeriesNumber, Rows, Columns, InPlanePhaseEncodingDirection, PhaseEncodingDirection, ComplexImageComponent, TaskName and ContrastBolusAgent. Available fields depend on the scan and its converted sidecar. Prefer stable protocol fields over SeriesNumber for reusable rules.
+Both external formats include an example command. Enable **Save a companion script** for a runnable Python 3 or zsh file. Keep a native BIDSwiz copy for future edits. The [workflow reference](docs/workflow-reference.md#configuration-format-v1) covers supported criteria and differences between converters.
 
-dcm2bids import supports direct string criteria for ProtocolName, SeriesDescription, Modality, Manufacturer, SequenceName, MRAcquisitionType and PhaseEncodingDirection, numeric EchoNumber criteria, the metadata-derived echo entity, plus datatype, suffix, custom entities and ordinary sidecar changes. **It is a migration, not full compatibility**: dcm2bids matches converted JSON, while BIDSwiz matches its supported DICOM fields. BIDSwiz maps available sidecar fields to that vocabulary and converts timing values to milliseconds for matching. Unsupported criteria, options and relationship fields disable affected rules and list the required repairs. Rewrite them before acknowledging migration issues in the editor. The external formats support OR alternatives on the same header, except floating-point comparisons. Use the BIDSwiz format for OR across different headers. When exporting to dcm2bids, BIDSwiz writes finalized include rules as descriptions, exact echo labels from metadata or matching EchoNumber criteria, and B0 associations using description IDs. Saved recipes and active automatic blip matches between exported mappings are included. dcm2bids resolves these IDs to the actual filenames for each participant/session. Its JSON stores literal B0 identifiers. The optional dcm2bids companion script uses Python 3 to create a temporary config for each labeled session. It appends the session suffix (for example, `_ses-02`) to each `B0FieldIdentifier` and matching `B0FieldSource`. Pass either `02` or `ses-02` as the last argument. A direct dcm2bids invocation uses the literal identifiers from the saved JSON. BIDSwiz checks the observed study for mappings that would link unrelated scans. The JSON carries the observed protocol relationships, so review the links again if the acquisition protocol changes. Rules with wildcard entities may expand into descriptions for the observed protocols and echoes. Run the exported config with `dcm2bids -d DICOMS -p 001 -s 01 -c protocol.dcm2bids.json -o OUTPUT`. Leave `--auto_extract_entities` off because the export supplies the labels. Temporary dcm2niix basenames use series numbers and UIDs to handle scanner names containing brackets. Repeats use dcm2bids run allocation. Current-import associations, manual decisions, default guesses, and disabled rules are outside this reusable mapping. dcm2bids skips unmatched scans. Keep the BIDSwiz file for editing. Volume-count checks and untranslatable criteria produce a rule-specific export error.
+**Ready for the rest of the study?** Press **⌘B** or choose **File → Batch conversion…**. Pick the saved BIDSwiz protocol, add one study folder per row, set participant and session labels, and run the queue. If one study needs attention, its row reports the issue and the queue continues.
 
-The HeuDiConv heuristic uses the same exported sidecar criteria and labels. HeuDiConv runs dcm2niix on each DICOM series. The heuristic matches the resulting sidecars, assigns run numbers across echo siblings, and writes saved B0 recipes and enabled automatic blip links after it has seen every series. Use one unpacked study per invocation. Keep the archived copy outside the input folder. HeuDiConv stores its conversion tables in the output dataset’s hidden `.heudiconv` directory. Use a fresh participant/session for each conversion. The heuristic stops on a filename collision.
+<details>
+<summary>See the batch window</summary>
 
-Both external formats take a DICOM directory, participant label, optional session label, and dataset directory. The dcm2bids JSON stores its example in `_bidswiz_usage`. The HeuDiConv file has the example in a Python comment. Replace the paths and labels in that command, or enable the optional companion script when saving. For example:
+![Batch window set up to run one Cedar Rest protocol on three fictional participants](docs/images/batch.png)
 
-```zsh
-zsh rest.heudiconv.command.zsh "/path/to/unpacked study" 002 "/path/to/bids" 01
-zsh rest.dcm2bids.command.zsh "/path/to/unpacked study" 002 "/path/to/bids" 01
-```
+</details>
 
-Choose the script for the converter you want to run. Omit the last argument for a sessionless export. Both scripts accept `02` or `ses-02` and use the config beside them. The HeuDiConv heuristic adds the session to its B0 identifiers when writing sidecars, including when invoked directly with `-ss 02`. BIDSwiz also scopes its own B0 identifiers to the assigned session.
+## Details for your lab
 
-For example, in a dcm2bids script export, an echo-2 blip could have `B0FieldIdentifier: bidswizB02_ses-02`. Its echo-2 BOLD target carries the same value in `B0FieldSource`, and the blip’s `IntendedFor` names that BOLD NIfTI in `ses-02/func/`. An independent correction in session 1 has a different identifier even when testing with the same DICOMs. Both converters need dcm2niix on `PATH`. [HeuDiConv heuristics](https://heudiconv.readthedocs.io/en/latest/heuristics.html).
-
-The older `docs/rest-protocol.example.bidswiz.json` remains a design proposal, not a v1 executable configuration.
-
-## Current boundaries
-
-- Review the assignments of split outputs such as echoes or complex components individually. Volume counts come from the converted NIfTI headers.
-- B0 associations only. SBRef pairing, multipart DWI, events import, cancellation, and saved review workspaces are not implemented yet. Closing the app loses current review decisions; save the reusable configuration before closing.
-- MRI datatype/suffix options are deliberately limited in the editor. Conversion writes `.nii.gz` (or `.nii` if returned by the converter), JSON and DWI bval/bvec files. It checks selected required MRI metadata but **does not run the full BIDS validator**. Task events and defacing require separate tools.
-- Export stages included images for publication. Conversion failures do not publish partial scan output; publication refuses collisions and rolls back files created by that attempt. A crash/power loss during publication is not a transactional guarantee. Conversion reports live under `code/bidswiz/` and include the configuration, output names, and excluded-series count. Bulk import warnings appear in the import report.
-- Everything runs locally. dcm2niix is invoked with anonymized JSON enabled, but complete de-identification is not guaranteed. Source paths, DICOM identifiers and local metadata are present in memory and archive caches. Review caches live under `~/Library/Caches/BIDSwiz/Imports`. BIDSwiz releases a review cache when its import is replaced. Export stages files in a hidden `.bidswiz-staging-<UUID>` folder inside the selected output directory and removes it after export. A normal quit stops an active import and lets an active export finish before cleanup. After a crash or Force Quit, the temporary files remain available for inspection through the next launch. On a clean quit with no other BIDSwiz instance running, the app clears leftover import caches and any export staging they record. If an output volume is offline, a small receipt remains for a later clean quit.
-- Archives reject traversal, links, special files, and more than 100 GiB / 300,000 entries. Archives inside archives are not recursively expanded.
-
-Design history remains in `docs/product-plan.md`. The implementation boundaries above describe what can be tested now.
-
-## License
-
-BIDSwiz's original code carries P. Molfese's NIH government-work notice; see [LICENSE](LICENSE). The BIDS schema tables retain their attribution in the third-party notices. New original source files should use the same NIH header; adapted third-party source must also preserve its applicable attribution and license.
+- All conversion happens on your Mac. The [workflow reference](docs/workflow-reference.md) covers cache cleanup, archive handling, scanner metadata, and de-identification considerations.
+- The app bundles MRI filename rules for **BIDS 1.11.2** and **1.10.0**. Choose the version in Settings. Use the full BIDS Validator separately when validating a dataset.
+- Run `./scripts/test-native.sh` from the checkout for the native regression suite, or add `--ui` for window and keyboard tests in a logged-in macOS session. The Xcode project also supports the **My Mac** target.
+- BIDSwiz’s original code carries P. Molfese’s NIH government-work notice. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

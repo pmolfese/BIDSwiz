@@ -81,13 +81,15 @@ enum NativeBulkImport {
             let suffix = String(parts[2].dropFirst("image".count)).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
             let description = headers["SeriesDescription"] ?? headers["ProtocolName"] ?? "Unnamed series"
             let filenameEcho = NativeRules.captures(#"(?:^|_)e([0-9]+)(?:_|$)"#, suffix).first.flatMap(Int.init)
-            if headers["EchoNumbers"] == nil, let filenameEcho { headers["EchoNumbers"] = String(filenameEcho) }
+            let inferredEcho = headers["EchoNumbers"] == nil ? filenameEcho : nil
+            if let inferredEcho { headers["EchoNumbers"] = String(inferredEcho) }
             var row = DICOMSeries(id: stem, studyID: study, number: headers["SeriesNumber"] ?? "?",
                                   name: suffix.isEmpty ? description : "\(description) (\(suffix))",
                                   headers: headers, warnings: [], decision: "rule", reason: "",
                                   volumeCount: volumes, volumeEvidence: "NIfTI header volume count: \(volumes).",
                                   convertedImage: image.path, sourceSeriesID: study + "/" + parts[1],
-                                  multiEchoIndex: headers["EchoNumbers"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil })
+                                  multiEchoIndex: headers["EchoNumbers"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil },
+                                  echoNumberFromFilename: inferredEcho == nil ? nil : true)
             row.suggestion = NativeRules.guess(row)
             workspace.series.append(row)
             if studies[study] == nil {

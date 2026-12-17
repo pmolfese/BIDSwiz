@@ -6,6 +6,7 @@
 from collections import defaultdict
 from fnmatch import fnmatchcase
 from hashlib import sha256
+from math import isclose
 import json
 import os
 from pathlib import Path
@@ -43,34 +44,92 @@ def matches(value, pattern):
     return value == pattern
 
 
+def acquisition_images(folder):
+    images = []
+    for image in sorted(folder.glob("*.nii.gz")):
+        stem = str(image)[:-7]
+        meta = json.loads(Path(stem + ".json").read_text())
+        if meta.get("Modality") != "MR":
+            continue
+        number = meta.get("EchoNumber")
+        if number is None:
+            token = re.search(r"(?:^|_)(?:echo-|e)([1-9][0-9]*)(?:_|$)", Path(stem).name)
+            number = token.group(1) if token else None
+        if number is not None and not re.fullmatch(r"[1-9][0-9]*", str(number)):
+            raise ValueError(f"Invalid echo number for {image.name}")
+        images.append((stem, meta, str(number) if number is not None else None))
+    return images
+
+
+def echo_from_time(meta, family, reference):
+    time = meta.get("EchoTime")
+    if time is None:
+        if reference:
+            raise ValueError("Missing echo number and time for a multi-echo rule")
+        return None
+    known = {n for ms, n in reference.items() if isclose(float(ms), time * 1000, rel_tol=1e-10)}
+    known.update(int(n) for _, m, n in family if n is not None and m.get("EchoTime") == time)
+    if len(known) == 1:
+        return str(known.pop())
+    times = {m.get("EchoTime") for _, m, _ in family}
+    if known or any(n is not None for _, _, n in family) or len(times) < len(set(reference.values())):
+        raise ValueError("Cannot identify a missing echo number unambiguously from the available echo times")
+    if len(times) > 1 and None not in times:
+        return str(sorted(times).index(time) + 1)
+    return None
+
+
 def select_images(stage):
     rows = []
     for marker in sorted(stage.glob("*/complete.json")):
         study, series = json.loads(marker.read_text())
-        for image in sorted(marker.parent.glob("*.nii.gz")):
-            stem = str(image)[:-7]
-            meta = json.loads(Path(stem + ".json").read_text())
-            rules = [r for r in PLAN["rules"] if all(matches(meta.get(k, ""), v)
-                     for k, v in r["description"]["criteria"].items())]
+        family = acquisition_images(marker.parent)
+        for stem, meta, number in family:
+            headers = meta if number is None else dict(meta, EchoNumber=int(number))
+            rules = [r for r in PLAN["rules"] if all(k in headers and matches(headers[k], v)
+                     for k, v in r["criteria"].items())]
             if not rules:
                 continue
             if len(rules) != 1:
-                raise ValueError(f"More than one include rule matches {image.name}")
+                raise ValueError(f"More than one include rule matches {Path(stem).name}")
             rule = rules[0]
-            desc = rule["description"]
-            entities = dict(t.split("-", 1) for t in desc["custom_entities"])
-            metadata = dict(meta, **desc["sidecar_changes"])
+            variants = [v for v in rule["variants"] if all(matches(meta.get(k, ""), p)
+                        for k, p in v["when"].items())]
+            if len(variants) != 1:
+                raise ValueError(f"Cannot resolve filename labels for {Path(stem).name}")
+            entities = variants[0]["entities"].copy()
+            dtype, suffix = rule["datatype"], rule["suffix"]
+            metadata = dict(meta, **rule["sidecar"])
             for field in ("B0FieldIdentifier", "B0FieldSource", "IntendedFor"):
                 metadata.pop(field, None)
-            if rule.get("echo") and meta.get("EchoNumber") is not None and int(rule["echo"]) != meta["EchoNumber"]:
-                raise ValueError(f"Rule echo disagrees with the converted EchoNumber for {image.name}")
-            if rule.get("echo") and not metadata.get("EchoTime", 0) > 0:
-                raise ValueError(f"Missing echo time for {image.name}")
-            if desc["datatype"] == "func":
+            if number is None:
+                number = echo_from_time(meta, family, rule["referenceEchoTimesMS"])
+            fixed = rule.get("echo")
+            if fixed and number and int(fixed) != int(number):
+                raise ValueError(f"Rule echo disagrees with the converted echo for {Path(stem).name}")
+            echo = fixed or number
+            if echo and not metadata.get("EchoTime", 0) > 0:
+                raise ValueError(f"Missing echo time for {Path(stem).name}")
+            if echo and not fixed:
+                if dtype in ("dwi", "fmap"):
+                    entities["acq"] = (entities["acq"] + "Echo" if "acq" in entities else "echo") + echo
+                else:
+                    if not rule["allowEcho"]:
+                        raise ValueError(f"The selected BIDS schema does not allow an echo label on {dtype}/{suffix}")
+                    entities["echo"] = echo
+            if dtype == "func":
                 metadata["TaskName"] = entities["task"]
+                if suffix == "bold" and metadata.get("RepetitionTime") is None and metadata.get("VolumeTiming") is None:
+                    raise ValueError(f"Missing BOLD timing for {Path(stem).name}")
+            if dtype == "fmap":
+                required = {"epi": ("TotalReadoutTime", "PhaseEncodingDirection"), "phasediff": ("EchoTime1", "EchoTime2"),
+                            "phase1": ("EchoTime",), "phase2": ("EchoTime",), "fieldmap": ("Units",)}
+                missing = [k for k in required.get(suffix, ()) if metadata.get(k) is None]
+                if missing:
+                    raise ValueError(f"{Path(stem).name} is missing {', '.join(missing)}")
             rows.append(dict(stem=stem, study=study, family=study + "/" + series,
-                             meta=metadata, scanner=meta, rule=rule["ruleID"], echo=rule.get("echo"),
-                             entities=entities, datatype=desc["datatype"], suffix=desc["suffix"]))
+                             meta=metadata, scanner=meta, rule=rule["ruleID"], echo=echo,
+                             entities=entities, datatype=dtype, suffix=suffix))
     if not rows:
         raise ValueError("No converted images matched the exported include rules")
     return rows

@@ -8,15 +8,20 @@
 
 set -euo pipefail
 cd "${0:A:h:h}"
+if ! xcrun --sdk macosx --find swiftc >/dev/null 2>&1; then
+  print -u2 -- "Install Xcode or the macOS Command Line Tools (xcode-select --install), then run this script again."
+  exit 1
+fi
 mkdir -p .build/module-cache
-APP="$PWD/.build/BIDSwiz.app"
-mkdir -p "$APP/Contents/MacOS"
-./scripts/generate-icon.sh
-# Resources are generated from the current inputs, so removed dependencies and
-# cached files from previous builds cannot remain in the application bundle.
-rm -rf "$APP/Contents/Resources"
-mkdir -p "$APP/Contents/Resources"
-cp .build/BIDSwiz.icns "$APP/Contents/Resources/BIDSwiz.icns"
+stage=$(mktemp -d "$PWD/.build/package.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+APP="$stage/BIDSwiz.app"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$stage/AppIcon.iconset"
+for points in 16 32 128 256 512; do
+  cp "BIDSwiz/Assets.xcassets/AppIcon.appiconset/icon-${points}.png" "$stage/AppIcon.iconset/icon_${points}x${points}.png"
+  cp "BIDSwiz/Assets.xcassets/AppIcon.appiconset/icon-$((points * 2)).png" "$stage/AppIcon.iconset/icon_${points}x${points}@2x.png"
+done
+iconutil --convert icns "$stage/AppIcon.iconset" --output "$APP/Contents/Resources/BIDSwiz.icns"
 cp BIDSwiz/Resources/heudiconv.py.template BIDSwiz/Resources/bids-mri-*.json "$APP/Contents/Resources/"
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
@@ -35,6 +40,17 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" -parse-as-library -O -import-objc-header BIDSwiz/Native/BIDSwiz-Bridging-Header.h BIDSwiz/*.swift -lz -o "$APP/Contents/MacOS/BIDSwiz"
+arch=$(uname -m)
+xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" \
+  -parse-as-library -O -import-objc-header BIDSwiz/Native/BIDSwiz-Bridging-Header.h \
+  BIDSwiz/*.swift -lz -o "$APP/Contents/MacOS/BIDSwiz"
 codesign --force --sign - "$APP"
-print -r -- "Built $APP"
+codesign --verify --strict "$APP"
+# Replace the previous app only after compilation and signature verification.
+if [[ -d .build/BIDSwiz.app ]]; then mv .build/BIDSwiz.app "$stage/previous.app"; fi
+if ! mv "$APP" .build/BIDSwiz.app; then
+  if [[ -d "$stage/previous.app" ]]; then mv "$stage/previous.app" .build/BIDSwiz.app; fi
+  exit 1
+fi
+print -r -- "Built $PWD/.build/BIDSwiz.app for $arch."
+print -r -- "Launch with: open .build/BIDSwiz.app"

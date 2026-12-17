@@ -88,6 +88,7 @@ enum NativeConversion {
     }
     static func preflight(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment]) throws -> (URL, [ScanAssociation]) {
         guard !records.contains(where: { $0.status == "Needs review" }) else { throw Engine.engineError("Resolve or exclude every series marked Needs review before conversion.") }
+        if let issue = NativePhysiology.issue(workspace, records, config.physiologyTiming) { throw Engine.engineError(issue) }
         let included = Set(records.filter { $0.status == "Included" }.map(\.id))
         guard !included.isEmpty else { throw Engine.engineError("No included series to convert.") }
         let issues = studyLabelIssues(workspace, records)
@@ -249,9 +250,8 @@ enum NativeConversion {
             for target in group.targetIDs { append([.string(identifier)], key: "B0FieldSource", id: target) }
         }
         for record in included { try writeJSON(metadata[record.id]!, publish.appendingPathComponent(record.previewStem + ".json")) }
-        if !fm.fileExists(atPath: output.appendingPathComponent("dataset_description.json").path) {
-            try writeJSON(["Name": config.name, "BIDSVersion": workspace.targetBIDSVersion, "DatasetType": "raw"], publish.appendingPathComponent("dataset_description.json"))
-        }
+        let physio = try NativePhysiology.write(NativePhysiology.targets(workspace, records), defaultTiming: config.physiologyTiming, to: publish)
+        let outputs = (Array(artifacts.values) + physio).sorted()
         struct Report: Encodable {
             let application = "BIDSwiz 0.2"
             let configuration: ProtocolConfiguration
@@ -263,8 +263,20 @@ enum NativeConversion {
         let reportPath = "code/bidswiz/conversion-" + UUID().uuidString + ".json"
         let report = publish.appendingPathComponent(reportPath)
         try fm.createDirectory(at: report.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try writeJSON(Report(configuration: config, outputs: artifacts.values.sorted(), excludedSeriesCount: records.filter { $0.status == "Excluded" }.count), report)
+        try writeJSON(Report(configuration: config, outputs: outputs, excludedSeriesCount: records.filter { $0.status == "Excluded" }.count), report)
+        // Independent BIDSwiz instances share this lock only during publication.
+        let lock = open(output.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK)
+        guard lock >= 0 else { throw Engine.engineError("Could not lock the output dataset: " + String(cString: strerror(errno))) }
+        defer { close(lock) }
+        _ = try preflight(workspace, config, records)
+        if !fm.fileExists(atPath: output.appendingPathComponent("dataset_description.json").path) {
+            try writeJSON(["Name": config.name, "BIDSVersion": workspace.targetBIDSVersion, "DatasetType": "raw"], publish.appendingPathComponent("dataset_description.json"))
+        }
+        let activeStudies = Set(included.compactMap { byID[$0.id]?.studyID })
+        let subjects = Set(workspace.studies.filter { activeStudies.contains($0.id) }.map { "sub-" + $0.participant })
+        let participants = try NativeParticipants.updated(in: output, adding: subjects)
         var created: [URL] = []
+        var newDirectories: Set<URL> = []
         do {
             progress.report("Saving BIDS files", "Publishing checked files without overwriting existing output…", included.count, included.count, force: true)
             // atPath yields relative paths, avoiding /var vs /private/var URL
@@ -274,15 +286,26 @@ enum NativeConversion {
                 let path = publish.appendingPathComponent(relative)
                 guard try path.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
                 let destination = output.appendingPathComponent(relative)
-                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                guard destination.deletingLastPathComponent().resolvingSymlinksInPath().path.hasPrefix(output.path + "/") || destination.deletingLastPathComponent() == output else { throw Engine.engineError("Output subdirectory points outside the selected dataset.") }
+                let parent = destination.deletingLastPathComponent()
+                let resolved = parent.resolvingSymlinksInPath().path
+                guard resolved == output.path || resolved.hasPrefix(output.path + "/") else { throw Engine.engineError("Output subdirectory points outside the selected dataset.") }
+                var directory = parent
+                while !fm.fileExists(atPath: directory.path), directory.path != output.path {
+                    newDirectories.insert(directory)
+                    directory.deleteLastPathComponent()
+                }
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
                 try fm.linkItem(at: path, to: destination)
                 created.append(destination)
             }
+            // Commit the mutable dataset table last, so a failed image export cannot add a subject row.
+            try participants?.write(to: output.appendingPathComponent("participants.tsv"), options: .atomic)
         } catch {
             for path in created { try? fm.removeItem(at: path) }
+            // Empty subject directories would otherwise become participants on a later export.
+            for directory in newDirectories.sorted(by: { $0.path.count > $1.path.count }) { _ = rmdir(directory.path) }
             throw error
         }
-        return EngineResponse(assessments: records, message: "Converted \(artifacts.count) series. \(records.filter { $0.status == "Excluded" }.count) excluded. BIDS validator has not been run.", files: artifacts.values.sorted(), report: output.appendingPathComponent(reportPath).path)
+        return EngineResponse(assessments: records, message: "Converted \(artifacts.count) series. \(records.filter { $0.status == "Excluded" }.count) excluded. BIDS validator has not been run.", files: outputs, report: output.appendingPathComponent(reportPath).path)
     }
 }

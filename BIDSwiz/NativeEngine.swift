@@ -26,6 +26,11 @@ enum Engine {
         case "index":
             guard let paths = request["paths"] as? [String], let cache = request["cacheDirectory"] as? String else { throw engineError("Missing import paths.") }
             return EngineResponse(workspace: try NativeImport.index(paths: paths, cache: cache, output: request["outputDirectory"] as? String ?? "", executable: request["dcm2niixPath"] as? String ?? "", progress: progress))
+        case "attachPhysio":
+            var workspace: ImportWorkspace = try decode("workspace")
+            guard let paths = request["paths"] as? [String], let cache = request["cacheDirectory"] as? String else { throw engineError("Missing recording selection.") }
+            try NativePhysiology.attach(paths.map { URL(fileURLWithPath: $0) }, cache: URL(fileURLWithPath: cache), workspace: &workspace)
+            return EngineResponse(workspace: workspace)
         case "assess": return EngineResponse(assessments: NativeRules.assess(try decode("workspace"), try decode("config")))
         case "suggest":
             var workspace: ImportWorkspace = try decode("workspace"); NativeImport.suggest(&workspace)

@@ -169,9 +169,17 @@ struct OutputView: View {
                 ForEach(store.workspace.studies.indices, id: \.self) { index in
                     studyRow(index)
                 }
+                if let timing = store.config.physiologyTiming, !(store.workspace.physiology ?? []).isEmpty {
+                    let targets = NativePhysiology.targets(store.workspace, store.assessments)
+                    HStack {
+                        Text(NativePhysiology.issue(store.workspace, store.assessments, timing) ?? "\(targets.count) physiological recordings included")
+                        Spacer()
+                        Button("Review physiology") { store.page = "Physiology" }
+                    }
+                }
                 Divider()
                 HStack { Text("Planned NIfTI files").font(.title3.bold()); Spacer(); Text("\(store.includedCount) included · \(store.excludedCount) excluded").foregroundStyle(.secondary) }
-                Text("Repeated assignments receive unused run numbers automatically. Each image also receives a JSON sidecar; DWI retains bval/bvec files. Actual converter outputs are checked before publication. Existing files are never overwritten.").font(.caption).foregroundStyle(.secondary)
+                Text("Repeated assignments receive unused run numbers automatically. Each image also receives a JSON sidecar; DWI retains bval/bvec files. Actual converter outputs are checked before publication. New participants are added to participants.tsv.").font(.caption).foregroundStyle(.secondary)
                 ForEach(store.assessments.filter { $0.status != "Excluded" }) { record in
                     let series = store.workspace.series.first { $0.id == record.id }
                     HStack(alignment: .top) {

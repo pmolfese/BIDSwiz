@@ -41,12 +41,30 @@ struct AssociationRecipe: Codable, Identifiable {
     var targetRuleIDs: [String]
 }
 
+struct PhysioTiming: Codable {
+    var frequency: Double?
+    var start: Double?
+
+    var valid: Bool { frequency.map { $0.isFinite && $0 > 0 } == true && start?.isFinite == true }
+}
+
+struct PhysioRecording: Codable, Identifiable {
+    var acquisitionID: String
+    let channel: String
+    let file: URL
+    let originalName: String
+    var timing: PhysioTiming?
+    var metadata: [String: JSONValue]?
+    var id: String { file.lastPathComponent }
+}
+
 struct ProtocolConfiguration: Codable {
     var schemaVersion = 1
     var name = "Untitled protocol"
     var defaultOutputDirectory = ""
     var rules: [MappingRule] = []
     var associationRules: [AssociationRecipe] = []
+    var physiologyTiming: PhysioTiming?
     var matchBlipEchoes = true
 }
 
@@ -68,6 +86,7 @@ struct DICOMSeries: Codable, Identifiable {
     var convertedImage: String?
     var sourceSeriesID: String?
     var multiEchoIndex: Int?
+    var echoNumberFromFilename: Bool?
     var acquisitionID: String { sourceSeriesID ?? id }
 
     func cachedImageURL() throws -> URL {
@@ -127,6 +146,7 @@ struct ScanAssociation: Codable, Identifiable {
 }
 
 struct ImportWorkspace: Codable {
+    var physiology: [PhysioRecording]?
     var bidsVersion: String?
     var series: [DICOMSeries] = []
     var studies: [StudyAssignment] = []

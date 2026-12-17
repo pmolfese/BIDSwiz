@@ -11,6 +11,7 @@ import AppKit
 struct ConverterSettingsView: View {
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
+    @AppStorage(PhysiologyView.preferenceKey) private var alwaysShowPhysiology = false
     @State private var refreshID = UUID()
     @State private var selectionError: String?
     @State private var version = ""
@@ -29,6 +30,10 @@ struct ConverterSettingsView: View {
                     Link("Official schema JSON", destination: url)
                 }
             }.font(.callout)
+            Divider()
+            Toggle("Always show the Physiology tab", isOn: $alwaysShowPhysiology)
+            Text("The tab also appears when a study contains recordings or you choose Add physiology in Review.")
+                .font(.caption).foregroundStyle(.secondary)
             Divider()
             Label("dcm2niix", systemImage: "gearshape.2").font(.title2.bold())
             GroupBox {

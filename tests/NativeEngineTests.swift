@@ -101,8 +101,9 @@ import Foundation
         defer { try? fm.removeItem(at: root) }
         try exportStagingCleanup(root)
         try converterDiscovery(root)
-        try bulkImport(root)
+        try await bulkImport(root)
         try reviewEchoFamilies(root)
+        try supplementaryRecordings(root)
         let inputs = root.appendingPathComponent("inputs"), output = root.appendingPathComponent("bids")
         try fm.createDirectory(at: inputs, withIntermediateDirectories: true)
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
@@ -193,24 +194,36 @@ import Foundation
         try check(dcmExport.descriptions[0].sidecar_changes["IntendedFor"] == .array([.string(dcmExport.descriptions[2].id!)]) &&
                   dcmExport.descriptions[0].sidecar_changes["B0FieldIdentifier"] == dcmExport.descriptions[2].sidecar_changes["B0FieldSource"],
                   "Export links saved association source and target descriptions")
+        var timingRule = MappingRule(conditions: [MatchCondition(field: "EchoTime", value: "0.03")])
+        timingRule.sidecarOverrides = ["B0FieldIdentifier": .string("old"), "IntendedFor": .string("old")]
+        let timing = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [timingRule]), workspace: ImportWorkspace())
+        try check(timing.descriptions[0].criteria["EchoTime"] == .object(["btwe": .array([.number(0.00003), .number(0.00003)])]) &&
+                  timing.descriptions[0].sidecar_changes.isEmpty,
+                  "Exact sidecar timing comparisons preserve the decimal value and omit stale association overrides")
         let echoInput = Data(#"{"descriptions":[{"datatype":"func","suffix":"bold","echo":3,"custom_entities":["task-rest","acq-me","echo"],"criteria":{"SeriesDescription":"rest*","EchoNumber":4}}]}"#.utf8)
         let echoConfig = try NativeConfiguration.load(echoInput).config!
         let echoRow = try NativeDcm2BidsExport.make(echoConfig, workspace: ImportWorkspace()).descriptions[0]
         try check(echoRow.criteria["EchoNumber"] == .number(4) && echoRow.custom_entities == ["task-rest","acq-me","echo-4"],
                   "dcm2bids export resolves the fourth echo from its criterion")
-        let externalData = try JSONEncoder().encode(NativeDcm2BidsExport.make(echoConfig, workspace: ImportWorkspace()))
+        let external = try NativeDcm2BidsExport.make(echoConfig, workspace: ImportWorkspace())
+        let externalData = try external.encoded()
+        let readable = String(decoding: externalData, as: UTF8.self)
+        let previousEncoding = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(external))
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: externalData)
+        try check(readable.contains(ExternalCommand.dcm2bids.example) && !readable.contains(#"\/"#) && decoded == previousEncoding,
+                  "The example command is directly copyable and literal path slashes preserve all JSON values")
         let roundTrip = try NativeConfiguration.load(externalData)
         try check(roundTrip.config?.rules[0].blockedReasons.isEmpty == true, "The embedded usage field is safe to reimport")
         let externalURL = root.appendingPathComponent("O'Brien protocol.dcm2bids.json")
         let scriptURL = externalURL.deletingPathExtension().appendingPathExtension("command.zsh")
-        try ExternalCommand.dcm2bids.save(externalData, to: externalURL, includeScript: false)
+        try ExternalCommand.dcm2bids.save(externalData, to: externalURL, companion: nil)
         try check(!fm.fileExists(atPath: scriptURL.path), "Saving just the configuration creates one file")
-        try ExternalCommand.dcm2bids.save(externalData, to: externalURL, includeScript: true)
+        try ExternalCommand.dcm2bids.save(externalData, to: externalURL, companion: .zsh)
         let shell = try String(contentsOf: scriptURL, encoding: .utf8)
         try check(shell.contains(#"'O'\''Brien protocol.dcm2bids.json'"#), "The optional script quotes the actual sibling filename")
         try Data("custom script".utf8).write(to: scriptURL)
         try fails("An edited companion must survive a second export") {
-            try ExternalCommand.dcm2bids.save(Data(), to: externalURL, includeScript: true)
+            try ExternalCommand.dcm2bids.save(Data(), to: externalURL, companion: .zsh)
         }
         let preservedConfig = try Data(contentsOf: externalURL)
         try check(preservedConfig == externalData, "A companion name conflict also preserves the configuration")
@@ -445,29 +458,54 @@ import Foundation
         let source = Data(#"{"descriptions":[{"sidecar_changes":{"B0FieldIdentifier":"first","B0FieldSource":["first","second"],"IntendedFor":["bold"]}}]}"#.utf8)
         let config = directory.appendingPathComponent("O'Brien.json")
         let capture = directory.appendingPathComponent("captured.json")
-        try ExternalCommand.dcm2bids.save(source, to: config, includeScript: true)
-        for (argument, label, status) in [("", "", 0), ("01", "01", 0), ("ses-02", "02", 7)] {
-            let runner = Process()
-            runner.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            runner.arguments = [directory.appendingPathComponent("O'Brien.command.zsh").path, "inputs", "001", "outputs"] + (argument.isEmpty ? [] : [argument])
-            runner.environment = ["PATH": directory.path + ":/usr/bin:/bin", "TMPDIR": scratch.path,
-                                  "EXPECTED_SESSION": label, "CONVERTER_STATUS": String(status), "CAPTURE": capture.path]
-            try runner.run()
-            runner.waitUntilExit()
-            try check(runner.terminationStatus == Int32(status), "The companion propagates the converter's exit status")
-            let captured = try JSONDecoder().decode([String: [[String: [String: JSONValue]]]].self, from: Data(contentsOf: capture))
-            let changes = captured["descriptions"]?.first?["sidecar_changes"]
-            let suffix = label.isEmpty ? "" : "_ses-" + label
-            try check(changes?["B0FieldIdentifier"] == .string("first" + suffix) &&
-                      changes?["B0FieldSource"] == .array([.string("first" + suffix), .string("second" + suffix)]) &&
-                      changes?["IntendedFor"] == .array([.string("bold")]), "Only correction identifiers receive the session suffix")
-            let remaining = try fm.contentsOfDirectory(atPath: scratch.path)
-            let original = try Data(contentsOf: config)
-            try check(remaining.isEmpty && original == source, "The reusable config survives and temporary configs are removed")
+        for language in [ExternalCommand.ScriptLanguage.python, .zsh] {
+            try ExternalCommand.dcm2bids.save(source, to: config, companion: language)
+            for (argument, label, status) in [("", "", 0), ("01", "01", 0), ("ses-02", "02", 7)] {
+                let runner = Process()
+                let script = directory.appendingPathComponent("O'Brien.command." + language.rawValue)
+                runner.executableURL = language == .python ? script : URL(fileURLWithPath: "/bin/zsh")
+                runner.arguments = (language == .python ? [] : [script.path]) + ["inputs", "001", "outputs"] + (argument.isEmpty ? [] : [argument])
+                runner.environment = ["PATH": directory.path + ":/usr/bin:/bin", "TMPDIR": scratch.path,
+                                      "EXPECTED_SESSION": label, "CONVERTER_STATUS": String(status), "CAPTURE": capture.path]
+                try runner.run()
+                runner.waitUntilExit()
+                try check(runner.terminationStatus == Int32(status), "The companion propagates the converter's exit status")
+                let captured = try JSONDecoder().decode([String: [[String: [String: JSONValue]]]].self, from: Data(contentsOf: capture))
+                let changes = captured["descriptions"]?.first?["sidecar_changes"]
+                let suffix = label.isEmpty ? "" : "_ses-" + label
+                try check(changes?["B0FieldIdentifier"] == .string("first" + suffix) &&
+                          changes?["B0FieldSource"] == .array([.string("first" + suffix), .string("second" + suffix)]) &&
+                          changes?["IntendedFor"] == .array([.string("bold")]), "Only correction identifiers receive the session suffix")
+                let remaining = try fm.contentsOfDirectory(atPath: scratch.path)
+                let original = try Data(contentsOf: config)
+                try check(remaining.isEmpty && original == source, "The reusable config survives and temporary configs are removed")
+            }
         }
+        let heuristic = directory.appendingPathComponent("HeuDiConv protocol.py")
+        try ExternalCommand.heudiconv.save(Data(), to: heuristic, companion: .python)
+        let heudi = directory.appendingPathComponent("heudiconv")
+        try """
+        #!/usr/bin/env python3
+        import json, os, sys
+        with open(os.environ["CAPTURE"], "w") as output:
+            json.dump(sys.argv[1:], output)
+        """.write(to: heudi, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: heudi.path)
+        let runner = Process()
+        runner.executableURL = directory.appendingPathComponent("HeuDiConv protocol.heudiconv.command.py")
+        runner.arguments = ["input folder", "001", "output folder", "ses-02"]
+        runner.environment = ["PATH": directory.path + ":/usr/bin:/bin", "CAPTURE": capture.path]
+        try runner.run()
+        runner.waitUntilExit()
+        let arguments = try JSONDecoder().decode([String].self, from: Data(contentsOf: capture))
+        try check(runner.terminationStatus == 0 && arguments.count == 15 &&
+            arguments.prefix(5) == ["--files", "input folder", "-s", "001", "-f"] &&
+            URL(fileURLWithPath: arguments[5]).resolvingSymlinksInPath() == heuristic.resolvingSymlinksInPath() &&
+            arguments.dropFirst(6) == ["-c", "dcm2niix", "-b", "notop", "--minmeta", "-o", "output folder", "-ss", "02"],
+            "Executable Python launcher locates its sibling heuristic and preserves paths with spaces")
     }
 
-    static func bulkImport(_ root: URL) throws {
+    static func bulkImport(_ root: URL) async throws {
         let fm = FileManager.default
         let fixtures = root.appendingPathComponent("converter fixtures")
         let output = root.appendingPathComponent("bulk dataset")
@@ -589,6 +627,54 @@ import Foundation
         let result = try NativeConversion.convert(workspace: workspace, config: config, progress: NativeProgress { _ in })
         let record = result.assessments!.first!
         try check(result.files == [record.preview] && record.preview.hasSuffix(".nii"), "Only the included cached image is published, without a converter")
+        let table = output.appendingPathComponent("participants.tsv")
+        let activeStudy = workspace.studies.firstIndex { $0.id == workspace.series[0].studyID }!
+        let subject = "sub-" + workspace.studies[activeStudy].participant
+        let initialTable = try Data(contentsOf: table)
+        try check(initialTable == Data("participant_id\n\(subject)\n".utf8), "First export writes only subjects with included scans")
+        let customTable = Data("participant_id\tgroup\tnote\r\n\(subject)\tcontrol\t\"two\tcolumns in one cell\"".utf8)
+        try customTable.write(to: table)
+        var followUp = workspace
+        followUp.studies[activeStudy].session = "02"
+        _ = try NativeConversion.convert(workspace: followUp, config: config, progress: NativeProgress { _ in })
+        let secondSession = try Data(contentsOf: table)
+        try check(secondSession == customTable, "A second session preserves every original byte of the participant table")
+        followUp.studies[activeStudy].participant = "new"
+        _ = try NativeConversion.convert(workspace: followUp, config: config, progress: NativeProgress { _ in })
+        let addedSubject = try Data(contentsOf: table)
+        try check(addedSubject == customTable + Data("\r\nsub-new\tn/a\tn/a\r\n".utf8),
+                  "A new participant appends a row using existing column order and line endings")
+        try fm.removeItem(at: table)
+        followUp.studies[activeStudy].participant = "third"
+        _ = try NativeConversion.convert(workspace: followUp, config: config, progress: NativeProgress { _ in })
+        let migrated = try String(contentsOf: table, encoding: .utf8)
+        try check(Set(migrated.split(separator: "\n").map(String.init)) == ["participant_id", subject, "sub-new", "sub-third"],
+                  "Creating the table in an older dataset includes its existing subject folders")
+        let malformed = Data("group\tage\ncontrol\t30\n".utf8)
+        try malformed.write(to: table)
+        followUp.studies[activeStudy].participant = "fourth"
+        try fails("An unreadable participant layout must stop publication") {
+            _ = try NativeConversion.convert(workspace: followUp, config: config, progress: NativeProgress { _ in })
+        }
+        let afterFailure = try Data(contentsOf: table)
+        try check(afterFailure == malformed && !fm.fileExists(atPath: output.appendingPathComponent("sub-fourth").path),
+                  "Failed table validation preserves user data and publishes no scans")
+        let concurrentOutput = root.appendingPathComponent("simultaneous exports")
+        try fm.createDirectory(at: concurrentOutput, withIntermediateDirectories: false)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for subject in ["alpha", "beta"] {
+                var run = workspace
+                run.outputDirectory = concurrentOutput.path
+                run.studies[activeStudy].participant = subject
+                group.addTask { [run, config] in
+                    _ = try NativeConversion.convert(workspace: run, config: config, progress: NativeProgress { _ in })
+                }
+            }
+            try await group.waitForAll()
+        }
+        let simultaneous = try String(contentsOf: concurrentOutput.appendingPathComponent("participants.tsv"), encoding: .utf8)
+        try check(simultaneous.split(separator: "\n").sorted() == ["participant_id", "sub-alpha", "sub-beta"],
+                  "Simultaneous exports to a fresh dataset preserve both subject rows")
         let description = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: output.appendingPathComponent("dataset_description.json")))
         try check(description["BIDSVersion"] == "1.10.0", "Export declares the selected schema version")
         var mismatched = workspace
@@ -622,6 +708,7 @@ import Foundation
             row.sourceSeriesID = row.id
             row.id += "-echo-\(echo)"
             row.headers["EchoNumbers"] = String(echo)
+            row.headers["EchoTime"] = String(echo * 10)
             row.multiEchoIndex = echo
             return row
         }
@@ -667,7 +754,8 @@ import Foundation
         let wildcardExport = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [rule]), workspace: workspace)
         try check(wildcardExport.descriptions.count == 2 && wildcardExport.descriptions.allSatisfy {
             guard case .number(let echo) = $0.criteria["EchoNumber"] else { return false }
-            return $0.custom_entities == ["task-rest", "echo-" + String(Int(echo))]
+            return Set($0.criteria.keys) == ["SeriesDescription", "EchoNumber"] &&
+                $0.custom_entities == ["task-rest", "echo-" + String(Int(echo))]
         }, "A wildcard rule exports separate reusable echo descriptions without per-import run numbers")
         let blipRule = MappingRule(conditions: [MatchCondition(value: "rest BOLD rev blip")],
                                    output: BIDSAssignment(datatype: "fmap", suffix: "epi", entities: ["echo": "*", "dir": "*"]))
@@ -675,8 +763,49 @@ import Foundation
         var linkedWorkspace = workspace
         linkedWorkspace.series[1].decision = "rule"
         let blipExport = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: linkedWorkspace)
+        if FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") {
+            let heuristic = try NativeHeuDiConvExport.make(protocolWithBlips, workspace: linkedWorkspace)
+            let path = root.appendingPathComponent("echo heuristic.py")
+            try heuristic.write(to: path, atomically: true, encoding: .utf8)
+            let test = Process()
+            test.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            test.arguments = ["tests/HeuristicEchoTests.py", path.path]
+            try test.run()
+            test.waitUntilExit()
+            try check(test.terminationStatus == 0, "Generated heuristic matches just the rule fields and links new echoes and incomplete repeats")
+        }
         let targetDescriptions = blipExport.descriptions.filter { $0.datatype == "func" }
         let blipDescriptions = blipExport.descriptions.filter { $0.datatype == "fmap" }
+        var oneBlip = linkedWorkspace
+        oneBlip.series = [sources[0]]
+        oneBlip.series[0].headers.removeValue(forKey: "EchoNumbers")
+        oneBlip.series[0].multiEchoIndex = nil
+        var wildcardBlip = blipRule
+        wildcardBlip.conditions = [MatchCondition(operation: "glob", value: "*rev blip")]
+        wildcardBlip.output.entities["dir"] = "blip"
+        let simple = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [wildcardBlip]), workspace: oneBlip)
+        try check(simple.descriptions.count == 1 && simple.descriptions[0].criteria == ["SeriesDescription": .string("*rev blip")] &&
+                  simple.descriptions[0].custom_entities == ["dir-blip"],
+                  "A resolved single-echo blip preserves the selected glob without incidental metadata or an empty echo criterion")
+        var oneNumbered = oneBlip
+        oneNumbered.series[0].multiEchoIndex = 2
+        oneNumbered.series[0].headers["EchoNumbers"] = "2"
+        let numbered = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [wildcardBlip]), workspace: oneNumbered)
+        try check(numbered.descriptions[0].criteria["EchoNumber"] == .number(2),
+                  "One observed numbered echo cannot capture and mislabel every echo on a later visit")
+        wildcardBlip.conditions.append(MatchCondition(field: "ProtocolName", value: "SHARED_STUDY_PROTOCOL"))
+        let explicitProtocol = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [wildcardBlip]), workspace: oneBlip)
+        try check(explicitProtocol.descriptions[0].criteria["ProtocolName"] == .string("SHARED_STUDY_PROTOCOL"),
+                  "An explicitly selected protocol remains part of the exported rule")
+        var timed = linkedWorkspace
+        for i in timed.series.indices {
+            timed.series[i].echoNumberFromFilename = true
+            timed.series[i].headers["EchoTime"] = String((timed.series[i].multiEchoIndex ?? 1) * 10)
+        }
+        let timedExport = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: timed)
+        try check(timedExport.descriptions.count == 4 && timedExport.descriptions.allSatisfy {
+            Set($0.criteria.keys) == ["SeriesDescription", "EchoTime"]
+        }, "Echoes inferred from filenames use sidecar echo times for portable matching")
         var renamed = linkedWorkspace
         for i in renamed.series.indices where renamed.series[i].sourceSeriesID == "reverse" {
             renamed.series[i].filenameLabels = ["dir": "blip"]
@@ -692,6 +821,11 @@ import Foundation
         let renamedExport = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: renamed)
         try check(renamedExport.descriptions.map(\.custom_entities) == blipExport.descriptions.map(\.custom_entities),
                   "One-time filename edits do not alter exported reusable rules")
+        var missingEcho = linkedWorkspace
+        missingEcho.series.removeAll { $0.sourceSeriesID == "repeat" && $0.multiEchoIndex == 2 }
+        try fails("dcm2bids must report incomplete repeated echo sets before filename-based run numbering shifts them") {
+            _ = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: missingEcho)
+        }
         let byEcho = Dictionary(uniqueKeysWithValues: targetDescriptions.map { ($0.echo!, $0) })
         try check(byEcho.count == 2 && blipDescriptions.count == 2 &&
                   blipDescriptions.allSatisfy { source in
@@ -760,6 +894,54 @@ import Foundation
                   "Ambiguity in echo one leaves only the unambiguous echo two association")
         let shared = try NativeConversion.resolvedAssociations(workspace, ProtocolConfiguration(matchBlipEchoes: false), ambiguous)
         try check(shared.isEmpty, "Two eligible reverse acquisitions require manual association for a shared estimate")
+    }
+
+    static func supplementaryRecordings(_ root: URL) throws {
+        let fm = FileManager.default
+        let source = root.appendingPathComponent("supplementary")
+        let cache = root.appendingPathComponent("waveforms")
+        let output = root.appendingPathComponent("recordings-bids")
+        for directory in [source, cache, output] { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
+        var workspace = testWorkspace()
+        var row = testSeries(4, "rest BOLD")
+        row.sourceSeriesID = studyID + "/1.2.3"
+        row.suggestion = NativeRules.guess(row)
+        workspace.series = [row]
+        let rule = MappingRule(conditions: [MatchCondition(value: row.name)],
+                               output: BIDSAssignment(datatype: "func", suffix: "bold", entities: ["task": "rest", "acq": "fast"]))
+        let plan = NativeRules.assess(workspace, ProtocolConfiguration(rules: [rule]))
+        let file = source.appendingPathComponent("ECG_example_scan_0004_20260101_120000.1D")
+        try "1\n-2\n3\n".write(to: file, atomically: true, encoding: .utf8)
+        try "Study Instance UID: \(studyID)\nSeries Instance UID: 1.2.3\n".write(to: source.appendingPathComponent("scan_0004_20260101_120009"), atomically: true, encoding: .utf8)
+        try NativePhysiology.attach([file], cache: cache, workspace: &workspace)
+        let targets = NativePhysiology.targets(workspace, plan)
+        try check(targets.count == 1 && targets[0].stem.hasSuffix("task-rest_acq-fast_recording-cardiac_physio"),
+                  "Late waveform drop uses the report UIDs and final label: \(workspace.physiology?.map(\.acquisitionID) ?? []), \(plan.map(\.preview)), \(targets.map(\.stem))")
+        try fails("An unknown waveform offset must not silently become zero") {
+            _ = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50), to: output)
+        }
+        let files = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50, start: -0.25), to: output)
+        try check(files.count == 2, "Waveforms export as TSV.GZ plus JSON")
+        let eye = source.appendingPathComponent("task-rest_recording-eye1_physio.tsv.gz")
+        guard let gz = gzopen(eye.path, "wb") else { throw Engine.engineError("Eye fixture failed") }
+        _ = gzputs(gz, "10\t20\n30\t40\n"); gzclose(gz)
+        let meta: [String: JSONValue] = ["PhysioType": .string("eyetrack"), "RecordedEye": .string("right"),
+                                         "SamplingFrequency": .number(1000), "StartTime": .number(-0.4),
+                                         "Columns": .array([.string("x_coordinate"), .string("y_coordinate")])]
+        try NativeConversion.writeJSON(meta, eye.deletingPathExtension().deletingPathExtension().appendingPathExtension("json"))
+        try NativePhysiology.attach([eye], cache: cache, workspace: &workspace)
+        let i = workspace.physiology!.firstIndex { $0.channel == "eye1" }!
+        try check(workspace.physiology![i].acquisitionID.isEmpty, "Eye recordings await an explicit BOLD target")
+        workspace.physiology![i].acquisitionID = row.acquisitionID
+        let eyeTargets = NativePhysiology.targets(workspace, plan).filter { $0.recording.channel == "eye1" }
+        let eyeFiles = try NativePhysiology.write(eyeTargets, defaultTiming: PhysioTiming(frequency: 50), to: output)
+        let eyeMeta = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(eyeFiles[1])))
+        try check(eyeMeta == meta && eyeFiles[0].contains("acq-fast_recording-eye1"), "Eye metadata and its own timebase survive reassignment")
+        var duplicate = row
+        duplicate.id += "-other"; duplicate.sourceSeriesID = studyID + "/1.2.4"
+        workspace.series.append(duplicate)
+        let collision = NativePhysiology.targets(workspace, plan + [SeriesAssessment(id: duplicate.id, status: "Included", issues: [], matchedRuleIDs: [], preview: plan[0].preview.replacingOccurrences(of: "_bold.", with: "_echo-2_bold."), output: rule.output)])
+        try check(collision.allSatisfy(\.ambiguous), "Two acquisitions cannot silently share an ambiguous waveform name")
     }
 
     static func converterDiscovery(_ root: URL) throws {
