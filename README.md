@@ -17,6 +17,7 @@ Turn a folder of MRI DICOMs into a BIDS dataset you can inspect before you write
 You’ll need **macOS 14 or later** and a local installation of **dcm2niix** for DICOM conversion. Unzip the download and open BIDSwiz.
 
 In BIDSwiz 0.2.0 and later, choose **BIDSwiz → Check for Updates…** to check GitHub for a newer release. Choose **Open Release Page** to download it.
+To check each time BIDSwiz opens, enable **Automatically check for updates on launch** in **Settings → General**. Launch checks show an alert only when a newer release is available.
 
 Drop a DICOM folder into **Import**. BIDSwiz looks for `dcm2niix` on the app’s PATH, then in the usual Homebrew locations. If neither search finds it, BIDSwiz looks for AFNI’s `dcm2niix_afni` on the app’s PATH. If you keep the converter elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 

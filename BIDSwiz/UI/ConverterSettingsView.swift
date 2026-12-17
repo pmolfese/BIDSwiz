@@ -51,6 +51,7 @@ struct ConverterSettingsView: View {
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
     @AppStorage(PhysiologyView.preferenceKey) private var alwaysShowPhysiology = false
+    @AppStorage(AppUpdateChecker.launchPreferenceKey) private var checkForUpdatesOnLaunch = false
     @State private var refreshID = UUID()
     @State private var selectionError: String?
     @State private var version = ""
@@ -59,6 +60,8 @@ struct ConverterSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            Toggle("Automatically check for updates on launch", isOn: $checkForUpdatesOnLaunch)
+            Divider()
             Picker("BIDS version", selection: $bidsVersion) {
                 ForEach(NativeFilenameSchema.versions, id: \.self) { Text($0).tag($0) }
             }

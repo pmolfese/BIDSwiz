@@ -39,6 +39,24 @@ struct GitHubReleaseTests {
         #expect(throws: GitHubRelease.CheckError.rateLimited) {
             try check(tag: "", status: 403, headers: ["X-RateLimit-Remaining": "0"])
         }
+        #expect(throws: GitHubRelease.CheckError.rateLimited) { try check(tag: "", status: 429) }
+        #expect(throws: GitHubRelease.CheckError.unexpectedResponse) { try check(tag: "", status: 403) }
         #expect(throws: GitHubRelease.CheckError.unexpectedResponse) { try check(tag: "", status: 503) }
+    }
+
+    @Test(arguments: ["", "development"])
+    func unreadableInstalledVersion(installed: String) {
+        #expect(throws: GitHubRelease.CheckError.invalidVersion) {
+            try check(tag: "v0.3.0", installed: installed)
+        }
+    }
+
+    @Test(arguments: ["not JSON", #"{"name":"v0.3.0"}"#])
+    func malformedReleaseResponse(body: String) throws {
+        let response = try #require(HTTPURLResponse(url: URL(string: "https://api.github.com")!,
+                                                    statusCode: 200, httpVersion: nil, headerFields: nil))
+        #expect(throws: GitHubRelease.CheckError.unexpectedResponse) {
+            try GitHubRelease.update(installedVersion: "0.2.0", data: Data(body.utf8), response: response)
+        }
     }
 }

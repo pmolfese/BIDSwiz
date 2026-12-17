@@ -36,10 +36,15 @@ import AppKit
 }
 
 @MainActor final class QuitDelegate: NSObject, NSApplicationDelegate {
+    let updateChecker = AppUpdateChecker()
     // Initialize the shared cache lock even on a launch with no imports.
     let jobs: AppJobs
     override init() { jobs = .shared; super.init() }
     init(jobs: AppJobs) { self.jobs = jobs; super.init() }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { await updateChecker.checkOnLaunch() }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         jobs.requestQuit { sender.reply(toApplicationShouldTerminate: true) }
