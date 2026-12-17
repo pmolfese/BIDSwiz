@@ -1,5 +1,7 @@
 # MRI and fMRI BIDS audit
 
+The [implementation guide](mri-bids-fix-guide.md) gives the repair steps and acceptance tests for each numbered finding.
+
 Reviewed the BIDSwiz working tree on December 17, 2026, against raw BIDS 1.11.2, with checks against the other supported release, 1.10.0. The two bundled filename tables exactly match the output of the repository’s extraction script on the corresponding official schemas. They cover filenames for four datatypes. BIDS also defines rules for sidecars, image headers, tables, file collections and relationships across a dataset. [Extractor](../scripts/extract-filename-schema.py) · [1.11.2 schema](https://bids-specification.readthedocs.io/en/v1.11.2/schema.json) · [1.10.0 schema](https://bids-specification.readthedocs.io/en/v1.10.0/schema.json)
 
 ## Fix first in supported exports
