@@ -25,7 +25,7 @@ enum Engine {
         switch command {
         case "index":
             guard let paths = request["paths"] as? [String], let cache = request["cacheDirectory"] as? String else { throw engineError("Missing import paths.") }
-            return EngineResponse(workspace: try NativeImport.index(paths: paths, cache: cache, output: request["outputDirectory"] as? String ?? "", progress: progress))
+            return EngineResponse(workspace: try NativeImport.index(paths: paths, cache: cache, output: request["outputDirectory"] as? String ?? "", executable: request["dcm2niixPath"] as? String ?? "", progress: progress))
         case "assess": return EngineResponse(assessments: NativeRules.assess(try decode("workspace"), try decode("config")))
         case "suggest":
             var workspace: ImportWorkspace = try decode("workspace"); NativeImport.suggest(&workspace)
@@ -33,7 +33,9 @@ enum Engine {
         case "importConfig":
             guard let value = request["data"] else { throw engineError("Missing configuration.") }
             return try NativeConfiguration.load(JSONSerialization.data(withJSONObject: value))
-        case "convert": return try NativeConversion.convert(workspace: decode("workspace"), config: decode("config"), executable: request["dcm2niixPath"] as? String ?? "", progress: progress)
+        case "convert":
+            let cache = (request["cacheDirectory"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) }
+            return try NativeConversion.convert(workspace: decode("workspace"), config: decode("config"), cache: cache, progress: progress)
         default: throw engineError("Unknown engine command.")
         }
     }

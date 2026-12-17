@@ -14,75 +14,128 @@ struct AssociationsView: View {
     @State private var targets: Set<String> = []
     @State private var name = "B0 correction"
     @State private var reusable = true
-    var included: [DICOMSeries] { store.workspace.series.filter { series in store.assessments.contains { $0.id == series.id && $0.status == "Included" } } }
+    @State private var selectedID: AssociationEntry.ID?
+    var included: [DICOMSeries] {
+        let ids = Set(store.assessments.filter { $0.status == "Included" }.map(\.id))
+        return store.workspace.series.filter { ids.contains($0.id) }
+    }
+
     var body: some View {
+        let entries = NativeConversion.associationEntries(store.workspace, store.config, store.assessments)
+        let selected = entries.first { $0.id == selectedID }
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
                 Text("Associations").font(.largeTitle.bold())
-                Text("Connect B0 distortion-correction sources to the scans they correct. Reverse phase-encoded scans belong here too.").foregroundStyle(.secondary)
-                Text("This version writes B0FieldIdentifier, B0FieldSource, and IntendedFor. SBRef pairing and multipart DWI relationships will follow.").font(.caption).foregroundStyle(.secondary)
-                HStack { TextField("Association name", text: $name); Toggle("Save as protocol recipe", isOn: $reusable) }
-                HStack(alignment: .top, spacing: 20) {
-                    selection("Correction sources", selection: $sources)
-                    Image(systemName: "arrow.right").padding(.top, 80)
-                    selection("Target scans", selection: $targets)
+                Toggle("Automatically associate matching blips and runs", isOn: Binding(
+                    get: { store.workspace.autoAssociateBlips != false },
+                    set: { store.workspace.autoAssociateBlips = $0 }
+                ))
+                if store.workspace.autoAssociateBlips != false {
+                    Picker("Multi-echo correction", selection: Binding(
+                        get: { store.config.matchBlipEchoes },
+                        set: { store.config.matchBlipEchoes = $0; store.dirty = true }
+                    )) {
+                        Text("Match corresponding echoes").tag(true)
+                        Text("Share one estimate across echoes").tag(false)
+                    }.fixedSize()
+                    .help("Match corresponding echoes links each blip to scans with the same echo number. Share one estimate links the blip echoes together to correct all target echoes.")
                 }
-                HStack {
-                    Text(reusable ? "Recipe: match these rules again within each study. Each source rule must resolve to one included series." : "One-time association: only the selected series in this import.").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Add association") { add() }.buttonStyle(.borderedProminent).disabled(sources.isEmpty || targets.isEmpty)
-                }
-                Divider()
-                Text("Protocol recipes").font(.headline)
-                if store.config.associationRules.isEmpty { Text("No saved recipes").foregroundStyle(.secondary) }
-                ForEach(store.config.associationRules) { recipe in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(recipe.name).fontWeight(.medium)
-                            Text(ruleNames(recipe.sourceRuleIDs) + " → " + ruleNames(recipe.targetRuleIDs)).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Remove") { store.config.associationRules.removeAll { $0.id == recipe.id }; store.dirty = true }
-                    }.padding(12).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
-                }
-                Text("Current import only").font(.headline)
-                if store.workspace.associations.isEmpty { Text("No one-time associations").foregroundStyle(.secondary) }
-                ForEach(store.workspace.associations) { group in
-                    HStack {
-                        VStack(alignment: .leading) { Text(group.name); Text("\(group.sourceIDs.count) sources → \(group.targetIDs.count) targets").font(.caption).foregroundStyle(.secondary) }
-                        Spacer(); Button("Remove") { store.workspace.associations.removeAll { $0.id == group.id } }
+                if entries.isEmpty {
+                    Text("No associations. Choose correction sources and their target scans below.").foregroundStyle(.secondary)
+                } else {
+                    Table(entries, selection: $selectedID) {
+                        TableColumn("Association") { entry in Text(entry.name) }
+                        TableColumn("Type") { entry in Text(entry.id.scope) }.width(120)
+                        TableColumn("Sources") { entry in Text(String(entry.sourceIDs.count)) }.width(65)
+                        TableColumn("Targets") { entry in Text(String(entry.targetIDs.count)) }.width(65)
+                    }
+                    .frame(height: CGFloat(min(entries.count, 6)) * 28 + 36)
+                    .onDeleteCommand {
+                        if store.page == "Associations", let selected { remove(selected) }
                     }
                 }
-                Text("Excluding a source requires repairing its association. Excluded targets are omitted from generated references. Physical phase-encoding metadata comes from dcm2niix; AP/PA labels never determine it.").font(.caption).foregroundStyle(.secondary)
-            }.padding(30)
+                if let selected {
+                    HStack {
+                        Text(selected.name).font(.headline)
+                        Spacer()
+                        Button("New association") { selectedID = nil }
+                        Button(selected.id.scope == "Protocol recipe" ? "Delete recipe" : "Delete association") { remove(selected) }
+                    }
+                    if let issue = selected.issue { Text(issue).foregroundStyle(.orange) }
+                    if case .recipe(let id) = selected.id, let recipe = store.config.associationRules.first(where: { $0.id == id }) {
+                        Text(ruleNames(recipe.sourceRuleIDs) + " → " + ruleNames(recipe.targetRuleIDs)).foregroundStyle(.secondary)
+                    }
+                } else {
+                    HStack { TextField("Association name", text: $name); Toggle("Save as protocol recipe", isOn: $reusable) }
+                }
+                HStack(alignment: .top, spacing: 16) {
+                    selection("Correction sources", draft: $sources, members: selected?.sourceIDs)
+                    selection("Target scans", draft: $targets, members: selected?.targetIDs)
+                }
+                if selected == nil {
+                    HStack {
+                        Text(reusable ? "Apply these rules within each matching study." : "Link these scans in this import.").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Add association") { add() }.buttonStyle(.borderedProminent).disabled(sources.isEmpty || targets.isEmpty)
+                    }
+                }
+            }.padding(24)
         }.textFieldStyle(.roundedBorder)
     }
-    func selection(_ title: String, selection: Binding<Set<String>>) -> some View {
-        GroupBox(title) {
-            VStack(alignment: .leading, spacing: 10) {
-                if included.isEmpty { Text("Include and map scans in Review first.").foregroundStyle(.secondary) }
-                ForEach(included) { series in
-                    Toggle(isOn: Binding(get: { selection.wrappedValue.contains(series.id) }, set: { selected in
-                        if selected { selection.wrappedValue.insert(series.id) } else { selection.wrappedValue.remove(series.id) }
-                    })) {
-                        VStack(alignment: .leading) {
-                            Text("\(series.number) · \(series.name)")
-                            Text(store.workspace.studies.first { $0.id == series.studyID }.map { "sub-\($0.participant) · \($0.date)" } ?? "").font(.caption).foregroundStyle(.secondary)
+
+    private func remove(_ entry: AssociationEntry) {
+        selectedID = nil
+        store.removeAssociation(entry)
+    }
+
+    private func selection(_ title: String, draft: Binding<Set<String>>, members: Set<String>?) -> some View {
+        let includedIDs = Set(included.map(\.id))
+        let scans = store.workspace.series.filter { includedIDs.contains($0.id) || members?.contains($0.id) == true }
+        return GroupBox(title) {
+            VStack(alignment: .leading, spacing: 2) {
+                if scans.isEmpty { Text("Include and map scans in Review first.").foregroundStyle(.secondary) }
+                ForEach(scans) { series in
+                    let label = VStack(alignment: .leading) {
+                        Text("\(series.number) · \(series.name)")
+                        if let study = store.workspace.studies.first(where: { $0.id == series.studyID }) {
+                            Text(["sub-" + study.participant, study.date].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
+                        if !includedIDs.contains(series.id) { Text("Outside included scans").font(.caption) }
+                    }
+                    if let members {
+                        let member = members.contains(series.id)
+                        HStack {
+                            Image(systemName: member ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(member ? Color.accentColor : Color.secondary.opacity(0.5))
+                            label
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                        .background(member ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(member ? "In selected association" : "Outside selected association")
+                    } else {
+                        Toggle(isOn: Binding(get: { draft.wrappedValue.contains(series.id) }, set: { checked in
+                            if checked { draft.wrappedValue.insert(series.id) } else { draft.wrappedValue.remove(series.id) }
+                        })) { label }.padding(6)
                     }
                 }
-            }.padding(10).frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+            }.padding(4).frame(maxWidth: .infinity, minHeight: 100, alignment: .topLeading)
         }.frame(maxWidth: .infinity)
     }
-    func ruleNames(_ ids: [String]) -> String { ids.map { id in store.config.rules.first { $0.id == id }?.name ?? "Missing rule" }.joined(separator: ", ") }
+
+    private func ruleNames(_ ids: [String]) -> String {
+        ids.map { id in store.config.rules.first { $0.id == id }?.name ?? "Missing rule" }.joined(separator: ", ")
+    }
+
     func add() {
         let selected = included.filter { sources.union(targets).contains($0.id) }
         guard Set(selected.map(\.studyID)).count == 1 else { store.error = "Select sources and targets from a single study to define this association."; return }
         if reusable {
             let sourceRules = Set(store.assessments.filter { sources.contains($0.id) }.compactMap(\.ruleID))
             let targetRules = Set(store.assessments.filter { targets.contains($0.id) }.compactMap(\.ruleID))
-            guard sourceRules.count == sources.count, !targetRules.isEmpty, targets.allSatisfy({ id in store.assessments.first { $0.id == id }?.ruleID != nil }) else {
-                store.error = "Reusable associations require a matched rule for each scan and a distinct rule for each source. Narrow the source rules, or use a one-time association."; return
+            guard !sourceRules.isEmpty, sources.allSatisfy({ id in store.assessments.first { $0.id == id }?.ruleID != nil }), !targetRules.isEmpty, targets.allSatisfy({ id in store.assessments.first { $0.id == id }?.ruleID != nil }) else {
+                store.error = "Reusable associations require a matched rule for every selected source and target. Use a one-time association for scans with default assignments."; return
             }
             store.config.associationRules.append(AssociationRecipe(name: name, sourceRuleIDs: sourceRules.sorted(), targetRuleIDs: targetRules.sorted()))
             store.dirty = true
@@ -96,8 +149,14 @@ struct OutputView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("Review output").font(.largeTitle.bold())
-                ConverterSummaryView()
+                HStack {
+                    Text("Review output").font(.largeTitle.bold())
+                    Spacer()
+                    Text("BIDS " + store.workspace.targetBIDSVersion).foregroundStyle(.secondary)
+                }
+                if !store.workspace.series.isEmpty {
+                    Label("Using images converted at import", systemImage: "checkmark.circle")
+                } else { ConverterSummaryView() }
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("BIDS dataset directory").font(.headline)
@@ -106,7 +165,7 @@ struct OutputView: View {
                     Spacer(); Button("Choose folder…") { store.chooseOutput() }
                 }
                 Text("Study assignments").font(.title3.bold())
-                Text("Labels below are suggestions, not inferred identities. Confirm the participant and session for every study. Enter labels without sub- or ses-; leave session empty to omit it.").foregroundStyle(.secondary)
+                Text("Labels below are suggestions, not inferred identities. Edit the participant or session as needed. Enter labels without sub- or ses-; leave session empty to omit it.").foregroundStyle(.secondary)
                 ForEach(store.workspace.studies.indices, id: \.self) { index in
                     studyRow(index)
                 }
@@ -114,9 +173,18 @@ struct OutputView: View {
                 HStack { Text("Planned NIfTI files").font(.title3.bold()); Spacer(); Text("\(store.includedCount) included · \(store.excludedCount) excluded").foregroundStyle(.secondary) }
                 Text("Repeated assignments receive unused run numbers automatically. Each image also receives a JSON sidecar; DWI retains bval/bvec files. Actual converter outputs are checked before publication. Existing files are never overwritten.").font(.caption).foregroundStyle(.secondary)
                 ForEach(store.assessments.filter { $0.status != "Excluded" }) { record in
+                    let series = store.workspace.series.first { $0.id == record.id }
                     HStack(alignment: .top) {
                         StatusBadge(status: record.status).frame(width: 110, alignment: .leading)
+                        if let series {
+                            ScanPreviewButton(series: series)
+                        }
                         Text(record.preview.isEmpty ? "Mapping needed" : record.preview).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        if !record.preview.isEmpty, let series {
+                            FilenameExplanationButton(record: record, series: series, schema: store.workspace.filenameSchema,
+                                mapping: store.config.rules.first { $0.id == record.ruleID })
+                        }
+                        Spacer(minLength: 0)
                     }
                 }
                 if store.reviewCount > 0 { Text("Resolve or exclude \(store.reviewCount) series in Review before conversion.").foregroundStyle(.orange) }
@@ -133,18 +201,19 @@ struct OutputView: View {
         let study = store.workspace.studies[index]
         return GroupBox {
             VStack(alignment: .leading, spacing: 12) {
-                HStack { Text(study.description).fontWeight(.medium); Text(study.date).foregroundStyle(.secondary); Spacer(); Text("DICOM PatientID: \(study.patientID)").font(.caption).textSelection(.enabled) }
+                HStack { Text(study.description).fontWeight(.medium); Text(study.date).foregroundStyle(.secondary); Spacer(); Text(study.patientID.isEmpty ? "Study UID: \(study.id)" : "DICOM PatientID: \(study.patientID)").font(.caption).textSelection(.enabled) }
                 HStack {
                     Text("sub-")
-                    TextField("Participant", text: $store.workspace.studies[index].participant).frame(width: 100)
-                        .onChange(of: store.workspace.studies[index].participant) { store.workspace.studies[index].confirmed = false }
+                    TextField("Participant", text: Binding(get: { store.workspace.studies[index].participant },
+                        set: { store.editStudyLabel(index, \.participant, $0) })).frame(width: 100)
                     Text("ses-")
-                    TextField("Optional", text: $store.workspace.studies[index].session).frame(width: 90)
-                        .onChange(of: store.workspace.studies[index].session) { store.workspace.studies[index].confirmed = false }
-                    Button("Next session") { suggestSession(index) }
+                    TextField("Optional", text: Binding(get: { store.workspace.studies[index].session },
+                        set: { store.editStudyLabel(index, \.session, $0) })).frame(width: 90)
+                    Button("Next session") { suggestSession(index) }.disabled(!NativeRules.label(study.participant))
                     Spacer()
-                    Button(study.confirmed ? "Confirmed ✓" : "Confirm assignment") { store.workspace.studies[index].confirmed = true; store.refresh() }
-                        .disabled(study.participant.isEmpty || store.workspace.outputDirectory.isEmpty)
+                    if let issue = NativeConversion.studyLabelIssues(store.workspace, store.assessments)[study.id] {
+                        Text(issue).font(.caption).foregroundStyle(.orange)
+                    }
                 }
             }.padding(8)
         }
@@ -157,7 +226,6 @@ struct OutputView: View {
         for (other, study) in store.workspace.studies.enumerated() where other != index && study.participant == participant { used.insert(study.session) }
         var next = 1
         while used.contains(String(format: "%02d", next)) { next += 1 }
-        store.workspace.studies[index].session = String(format: "%02d", next)
-        store.workspace.studies[index].confirmed = false
+        store.editStudyLabel(index, \.session, String(format: "%02d", next))
     }
 }

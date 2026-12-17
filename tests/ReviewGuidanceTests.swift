@@ -23,7 +23,7 @@ import Foundation
         precondition(ReviewGuidance.nextRuleField(rule, minimum: "") == "unsupported")
         rule.conditions[0].value = ""
         precondition(ReviewGuidance.nextRuleField(rule, minimum: "") == "condition-0")
-        let series = DICOMSeries(id: "series", studyID: "study", number: "1", name: "fMRI", headers: ["ProtocolName": "scanner_protocol", "SeriesDescription": "REST_BOLD"], files: [], warnings: [], decision: "rule", reason: "", frameCount: 0, volumeEvidence: "Unknown")
+        let series = DICOMSeries(id: "series", studyID: "study", number: "1", name: "fMRI", headers: ["ProtocolName": "scanner_protocol", "SeriesDescription": "REST_BOLD"], warnings: [], decision: "rule", reason: "", volumeEvidence: "Unknown")
         precondition(ReviewGuidance.headerValue("SeriesDescription", from: series) == "REST_BOLD")
         precondition(ReviewGuidance.headerValue("ProtocolName", from: series) == "scanner_protocol")
         precondition(ReviewGuidance.headerValue("EchoTime", from: series) == nil, "Missing headers must not reuse a previous match value")

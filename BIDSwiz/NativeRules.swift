@@ -18,6 +18,9 @@ enum NativeRules {
         }
     }
     static func label(_ value: String) -> Bool { has("^[A-Za-z0-9]+$", value) }
+    static func validFilenameLabel(_ value: String, for key: String) -> Bool {
+        label(value) && (key != "part" || ["mag", "phase", "real", "imag"].contains(value))
+    }
     static func guess(_ series: DICOMSeries) -> AssignmentSuggestion? {
         let raw = (series.headers["ProtocolName"] ?? "") + " " + (series.headers["SeriesDescription"] ?? series.name)
         let text = raw.lowercased().replacingOccurrences(of: "[^a-z0-9*]+", with: " ", options: .regularExpression)
@@ -42,7 +45,7 @@ enum NativeRules {
                 return AssignmentSuggestion(summary: "Derived diffusion image — review for exclusion", reason: "Diffusion naming with derived-image evidence.", notes: ["Inspect the image type before excluding vendor-derived maps from raw BIDS."], recommendedAction: "exclude")
             }
             type = "dwi"; suffix = text.contains("sbref") ? "sbref" : "dwi"; reason = "DWI / DTI / diffusion naming"
-        } else if has("\\b(bold|fmri|rest|resting|t2starw?)(?=\\b|[0-9])|\\bt2\\*|\\bt2 star\\b", text) {
+        } else if has("\\b(bold|fmrif?|rest|resting|t2starw?)(?=\\b|[0-9])|\\bt2\\*|\\bt2 star\\b", text) {
             type = "func"; suffix = text.contains("sbref") ? "sbref" : "bold"; reason = "BOLD / fMRI / resting-state or T2* naming"
             if let task = captures("\\btask[ _-]+([A-Za-z0-9]+)", raw).first { entities["task"] = task }
             else if has("\\b(rest|resting)\\b", text) { entities["task"] = "rest" }
@@ -54,8 +57,81 @@ enum NativeRules {
         guard !type.isEmpty else { return nil }
         return AssignmentSuggestion(summary: type + "/" + (suffix.isEmpty ? "choose subtype" : suffix), reason: reason + " in ProtocolName or SeriesDescription: " + raw.trimmingCharacters(in: .whitespaces), notes: notes, output: BIDSAssignment(datatype: type, suffix: suffix, entities: entities))
     }
+    static func identifyEchoes(_ series: inout [DICOMSeries]) {
+        let families = Dictionary(grouping: series.indices, by: { series[$0].acquisitionID })
+        for family in families.values {
+            let echoes = Set(family.compactMap { series[$0].headers["EchoNumbers"].flatMap(Int.init) })
+            let times = family.compactMap { series[$0].headers["EchoTime"].flatMap(Double.init) }
+            let sortedTimes = Set(times).sorted()
+            let inferFromTime = echoes.isEmpty && times.count == family.count && sortedTimes.count > 1
+            for index in family {
+                if inferFromTime, let time = series[index].headers["EchoTime"].flatMap(Double.init),
+                   let rank = sortedTimes.firstIndex(of: time) {
+                    series[index].multiEchoIndex = rank + 1
+                } else if let echo = series[index].headers["EchoNumbers"].flatMap(Int.init), echo > 0,
+                   echoes.count > 1 || echo > 1 || series[index].multiEchoIndex != nil {
+                    series[index].multiEchoIndex = echo
+                }
+            }
+        }
+    }
+
+    static func entityValues(_ series: DICOMSeries) -> [String: String] {
+        let description = [series.headers["SeriesDescription"] ?? series.name, series.headers["ProtocolName"] ?? ""].joined(separator: " ")
+        var values = series.suggestion?.output?.entities ?? [:]
+        for key in entityOrder {
+            let labels = Set(captures("(?:^|[^a-zA-Z0-9])" + key + "-([a-zA-Z0-9]+)(?=$|[^a-zA-Z0-9])", description))
+            if labels.count == 1 { values[key] = labels.first }
+        }
+        if let task = series.headers["TaskName"], label(task) { values["task"] = task }
+        if let agent = series.headers["ContrastBolusAgent"], label(agent) { values["ce"] = agent }
+        if let echo = series.multiEchoIndex { values["echo"] = String(echo) }
+        if values["dir"] == nil, let pe = series.headers["PhaseEncodingDirection"], ["i","i-","j","j-","k","k-"].contains(pe) {
+            values["dir"] = pe.replacingOccurrences(of: "-", with: "neg")
+        }
+        let parts = ["M": "mag", "MAGNITUDE": "mag", "P": "phase", "PHASE": "phase", "R": "real", "REAL": "real", "I": "imag", "IMAGINARY": "imag"]
+        let components = (series.headers["ComplexImageComponent"] ?? series.headers["ImageType"] ?? "").uppercased().components(separatedBy: "\\")
+        let detected = Set(components.compactMap { parts[$0] })
+        if detected.count == 1, values["part"] == nil { values["part"] = detected.first }
+        return values
+    }
+
+    static func automaticAssignment(_ series: DICOMSeries) -> BIDSAssignment {
+        var output = series.suggestion?.output ?? BIDSAssignment(datatype: "", suffix: "")
+        // Keep optional direction and component labels contextual across the included scans.
+        output.entities.removeValue(forKey: "dir")
+        for key in entityOrder where key != "part" && key != "dir" && output.entities[key] == nil {
+            output.entities[key] = "*"
+        }
+        if output.datatype == "fmap", output.suffix == "epi" { output.entities["dir"] = "*" }
+        return output
+    }
+
+    static func resolve(_ template: BIDSAssignment, for series: DICOMSeries, schema: NativeFilenameSchema?) -> BIDSAssignment {
+        resolve(template, for: series, values: entityValues(series), schema: schema)
+    }
+
+    private static func resolve(_ template: BIDSAssignment, for series: DICOMSeries, values: [String: String], schema: NativeFilenameSchema?) -> BIDSAssignment {
+        var output = template
+        let rule = schema?.rule(for: output)
+        for (key, value) in template.entities where value == "*" && entityOrder.contains(key) {
+            // Echo is represented by acq in the fieldmap and diffusion filename patterns.
+            let emittedKey = key == "echo" && ["fmap", "dwi"].contains(output.datatype) ? "acq" : key
+            output.entities[key] = rule?.entities[emittedKey] != nil ? values[key] : nil
+        }
+        if output.datatype == "fmap", output.suffix == "epi", output.entities["dir"] == nil {
+            output.entities["dir"] = values["dir"]
+        }
+        if output.datatype != "fmap" || output.suffix == "epi",
+           output.entities["part"] == nil, let component = values["part"], ["phase", "real", "imag"].contains(component) {
+            output.entities["part"] = component
+        }
+        if output.entities["echo"] == nil, let echo = series.multiEchoIndex { output.entities["echo"] = String(echo) }
+        return output
+    }
+
     static func matches(_ condition: MatchCondition, _ series: DICOMSeries) -> Bool {
-        guard var actual = series.headers[condition.field] else { return false }
+        guard !condition.value.isEmpty, var actual = series.headers[condition.field] else { return false }
         var expected = condition.value
         if !condition.caseSensitive { actual = actual.lowercased(); expected = expected.lowercased() }
         switch condition.operation {
@@ -66,7 +142,8 @@ enum NativeRules {
         }
     }
     static func matches(_ rule: MappingRule, _ series: DICOMSeries) -> Bool {
-        !rule.conditions.isEmpty && rule.conditions.allSatisfy { matches($0, series) }
+        if rule.matchAnyCondition == true { return rule.conditions.contains { matches($0, series) } }
+        return !rule.conditions.isEmpty && rule.conditions.allSatisfy { matches($0, series) }
     }
     static func equivalent(_ a: MappingRule, _ b: MappingRule) -> Bool {
         var first = a.output, second = b.output
@@ -77,7 +154,7 @@ enum NativeRules {
     static func step(_ id: String, _ title: String, _ instruction: String, _ target: String, _ action: String, blocking: Bool = true) -> ReviewStep {
         ReviewStep(id: id, title: title, instruction: instruction, target: target, action: action, blocking: blocking)
     }
-    static func problems(_ output: BIDSAssignment) -> [ReviewStep] {
+    static func problems(_ output: BIDSAssignment, schema: NativeFilenameSchema?) -> [ReviewStep] {
         var result: [ReviewStep] = []
         if !(ReviewGuidance.suffixes[output.datatype] ?? []).contains(output.suffix) {
             let target = ReviewGuidance.suffixes[output.datatype] == nil ? "datatype" : "suffix"
@@ -93,32 +170,62 @@ enum NativeRules {
                 result.append(step("entity-part", "part must be mag, phase, real, or imag.", "Correct part, then apply the assignment.", key, "Edit part"))
             }
         }
+        if output.datatype == "fmap", output.suffix == "epi", output.entities["dir"] == nil {
+            result.append(step("missing-dir", "An EPI fieldmap needs a direction label.", "Use the verified phase-encoding direction or enter the protocol’s direction label.", "dir", "Enter direction"))
+        }
         if output.datatype == "func" && (output.entities["task"] ?? "").isEmpty {
-            result.append(step("missing-task", "Functional scans require a task label.", "Enter a task label such as rest or nback, then click Apply rule. Include records your decision but cannot supply this label.", "task", "Enter task label"))
+            result.append(step("missing-task", "Functional scans require a task label.", "Enter a task label such as rest or nback, then press Return to apply the rule.", "task", "Enter task label"))
+        }
+        if let schema, let rule = schema.rule(for: output) {
+            for key in filenameEntities(output).keys.sorted() where entityOrder.contains(key) && rule.entities[key] == nil {
+                result.append(step("schema-" + key, "BIDS does not allow \(key) on \(output.datatype)/\(output.suffix).",
+                                   "Remove this entity from the assignment.", key, "Edit " + key))
+            }
+        } else if schema == nil {
+            result.append(step("schema-unavailable", "The bundled BIDS filename schema could not be loaded.",
+                               "Reopen BIDSwiz from the complete app bundle.", "evidence", "Inspect assignment"))
+        } else if (ReviewGuidance.suffixes[output.datatype] ?? []).contains(output.suffix) {
+            result.append(step("schema-suffix", "This BIDS version has no matching filename rule.", "Choose a supported suffix.", "suffix", "Edit suffix"))
         }
         return result
     }
-    static func stem(_ study: StudyAssignment, _ output: BIDSAssignment) -> String {
+    static func filenameEntities(_ output: BIDSAssignment) -> [String: String] {
+        var entities = output.entities
+        if ["fmap", "dwi"].contains(output.datatype), let echo = entities.removeValue(forKey: "echo") {
+            entities["acq"] = (entities["acq"].map { $0 + "Echo" } ?? "echo") + echo
+        }
+        return entities
+    }
+    static func stem(_ study: StudyAssignment, _ output: BIDSAssignment, order: [String]) -> String {
         var name = "sub-" + study.participant, folder = name
         if !study.session.isEmpty { folder += "/ses-" + study.session; name += "_ses-" + study.session }
-        for entity in entityOrder { if let value = output.entities[entity], !value.isEmpty { name += "_\(entity)-\(value)" } }
+        let entities = filenameEntities(output)
+        for entity in order { if let value = entities[entity], !value.isEmpty { name += "_\(entity)-\(value)" } }
         return folder + "/" + output.datatype + "/" + name + "_" + output.suffix
     }
     static func assess(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration) -> [SeriesAssessment] {
         let studies = Dictionary(uniqueKeysWithValues: workspace.studies.map { ($0.id, $0) })
         var records: [SeriesAssessment] = []
-        for series in workspace.series {
+        let schema = workspace.filenameSchema
+        let values = workspace.series.map(entityValues)
+        for (index, series) in workspace.series.enumerated() {
             let rules = config.rules.filter { $0.blockedReasons.isEmpty && matches($0, series) }
             let conflict = rules.count > 1 && !rules.dropFirst().allSatisfy { equivalent(rules[0], $0) }
             let rule = conflict ? nil : rules.first
-            var record = SeriesAssessment(id: series.id, status: "Needs review", issues: [], matchedRuleIDs: rules.map(\.id), preview: "", ruleID: rule?.id, ruleName: rule?.name, output: series.override ?? rule?.output, reviewSteps: [])
+            let blocked = config.rules.contains { !$0.blockedReasons.isEmpty && matches($0, series) }
+            let suggestion = series.suggestion?.output == nil ? nil : automaticAssignment(series)
+            var template = series.override ?? rule?.output ?? (blocked || conflict ? nil : suggestion)
+            if let labels = series.filenameLabels {
+                template?.entities.merge(labels) { _, selected in selected }
+            }
+            var record = SeriesAssessment(id: series.id, status: "Needs review", issues: [], matchedRuleIDs: rules.map(\.id), preview: "", ruleID: rule?.id, ruleName: rule?.name, output: template.map { resolve($0, for: series, values: values[index], schema: schema) }, reviewSteps: [])
             var steps: [ReviewStep] = []
             if conflict {
                 steps.append(step("conflicting-rules", "Matching rules assign different outcomes.", "Edit the criteria so these rules no longer conflict: " + rules.map(\.name).joined(separator: ", ") + ". Run numbering resolves repeated scans, but cannot choose a datatype or rule for you.", "rules", "Review matching rules"))
             } else if let rule {
                 record.status = rule.action == "exclude" ? "Excluded" : "Included"
                 if let minimum = rule.minimumVolumes, (series.volumeCount ?? -1) < minimum {
-                    steps.append(step("volume-evidence", series.volumeCount.map { "Below configured minimum: \($0) estimated volumes; expected ≥ \(minimum)." } ?? "Volume count unknown; rule expects ≥ \(minimum).", "Inspect the header evidence, then Include if suitable or Exclude. Adjust Minimum volumes if the protocol expectation is wrong.", "evidence", "Inspect header evidence", blocking: series.decision != "include"))
+                    steps.append(step("volume-evidence", series.volumeCount.map { "Below configured minimum: \($0) volumes; expected ≥ \(minimum)." } ?? "Volume count unknown; rule expects ≥ \(minimum).", "Inspect the header evidence, then Include if suitable or Exclude. Adjust Minimum volumes if the protocol expectation is wrong.", "evidence", "Inspect header evidence", blocking: series.decision != "include"))
                 }
                 if !series.warnings.isEmpty {
                     steps.append(step("header-warning", "The DICOM headers need inspection.", series.warnings.joined(separator: "\n") + "\nInspect, then Include if suitable or Exclude.", "evidence", "Inspect header evidence", blocking: series.decision != "include"))
@@ -128,34 +235,81 @@ enum NativeRules {
                     steps.append(step("role-mismatch", "Header naming suggests \(suggestion.datatype)/\(suggestion.suffix), but the rule assigns \(rule.output.datatype)/\(rule.output.suffix).", "Check this rule's header criteria and assignment. A ProtocolName shared across the study can match unrelated scans; use SeriesDescription to distinguish them. Include acknowledges the current assignment if it is intentional.", "rules", "Review rule assignment", blocking: series.decision != "include"))
                 }
             } else if record.output == nil {
-                let blocked = config.rules.contains { !$0.blockedReasons.isEmpty && matches($0, series) }
-                steps.append(step(blocked ? "blocked-rule" : "missing-rule", blocked ? "An imported rule needs repair." : "This series does not have a BIDS assignment yet.", blocked ? "Open Configuration Settings, repair the disabled rule and acknowledge the migration notes." : "Complete the proposed rule below and click Apply rule. Include marks the acquisition; applying a rule supplies its BIDS name.", blocked ? "rules" : "next", blocked ? "Repair imported rules" : "Complete assignment"))
+                steps.append(step(blocked ? "blocked-rule" : "missing-rule", blocked ? "An imported rule needs repair." : "This series does not have a BIDS assignment yet.", blocked ? "Open Configuration Settings, repair the disabled rule and acknowledge the migration notes." : "Choose the datatype and suffix below, then press Return to apply the rule.", blocked ? "rules" : "next", blocked ? "Repair imported rules" : "Complete assignment"))
+            }
+            if rule == nil, !conflict, !blocked, record.output != nil {
+                record.status = "Included"
+                if !series.warnings.isEmpty && series.decision != "include" {
+                    steps.append(step("header-warning", "Inspect the acquisition warnings.", series.warnings.joined(separator: "\n"), "evidence", "Inspect header evidence"))
+                }
+            }
+            if let echo = series.multiEchoIndex, let assigned = record.output?.entities["echo"], Int(assigned) != echo {
+                steps.append(step("echo-index", "This image is echo \(echo).", "Use * for echo to resolve every matched image separately.", "echo", "Edit echo"))
             }
             if series.decision == "include", record.output != nil, !conflict { record.status = "Included" }
             if record.status == "Excluded" && series.decision != "include" { steps = [] }
-            else if let output = record.output { steps += problems(output) }
+            else if let output = record.output { steps += problems(output, schema: schema) }
             if steps.contains(where: \.blocking) { record.status = "Needs review" }
             if series.decision == "exclude" { record.status = "Excluded" }
             if record.status == "Excluded" { steps = [] }
             record.reviewSteps = steps; record.issues = steps.map(\.title)
-            if let output = record.output, problems(output).isEmpty, let study = studies[series.studyID], label(study.participant), study.session.isEmpty || label(study.session) {
-                record.preview = stem(study, output) + ".nii.gz"
-            }
             records.append(record)
+        }
+        distinguishComponentsAndDirections(&records, series: workspace.series, values: values)
+        for index in records.indices {
+            let series = workspace.series[index]
+            if let output = records[index].output, problems(output, schema: schema).isEmpty,
+               let study = studies[series.studyID], label(study.participant), study.session.isEmpty || label(study.session) {
+                records[index].preview = stem(study, output, order: schema?.entityOrder ?? entityOrder) + series.imageExtension
+            }
         }
         allocateRuns(&records, workspace: workspace)
         return records
     }
+    private static func distinguishComponentsAndDirections(_ records: inout [SeriesAssessment], series: [DICOMSeries],
+                                                           values: [[String: String]]) {
+        struct Group: Hashable {
+            var studyID: String
+            var assignment: BIDSAssignment
+        }
+        let included = records.indices.filter { records[$0].status == "Included" && records[$0].output != nil }
+        let groups = Dictionary(grouping: included) { index in
+            var base = records[index].output!
+            base.entities.removeValue(forKey: "part")
+            base.entities.removeValue(forKey: "dir")
+            // Use the same policy across all echoes of a multi-echo acquisition.
+            if base.entities["echo"] != nil { base.entities["echo"] = "*" }
+            return Group(studyID: series[index].studyID, assignment: base)
+        }
+        for (group, indices) in groups {
+            let directions = Set(indices.compactMap { series[$0].headers["PhaseEncodingDirection"] ?? values[$0]["dir"] })
+            let parts = Set(indices.compactMap { records[$0].output?.entities["part"] ?? values[$0]["part"] })
+            for index in indices {
+                if directions.count > 1, ["func", "dwi"].contains(group.assignment.datatype),
+                   records[index].output?.entities["dir"] == nil {
+                    records[index].output?.entities["dir"] = values[index]["dir"]
+                }
+                if parts.count > 1, group.assignment.datatype != "fmap" || group.assignment.suffix == "epi",
+                   records[index].output?.entities["part"] == nil, values[index]["part"] == "mag" {
+                    records[index].output?.entities["part"] = "mag"
+                }
+            }
+        }
+    }
+
     /// Reserve explicit run preferences, then allocate unused numbers in series
     /// order. Existing NIfTI, sidecar, and gradient files all reserve their run.
     static func allocateRuns(_ records: inout [SeriesAssessment], workspace: ImportWorkspace) {
+        let order = workspace.filenameSchema?.entityOrder ?? entityOrder
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
         let studies = Dictionary(uniqueKeysWithValues: workspace.studies.map { ($0.id, $0) })
         var groups: [String: [Int]] = [:]
         for i in records.indices where records[i].status == "Included" && !records[i].preview.isEmpty {
             guard var output = records[i].output, let series = byID[records[i].id], let study = studies[series.studyID] else { continue }
             output.entities.removeValue(forKey: "run")
-            groups[stem(study, output), default: []].append(i)
+            // Echo siblings reserve one run together even if individual echoes were excluded.
+            if output.entities["echo"] != nil { output.entities["echo"] = "0" }
+            groups[stem(study, output, order: order), default: []].append(i)
         }
         let root = URL(fileURLWithPath: NSString(string: workspace.outputDirectory).expandingTildeInPath)
         for (base, indices) in groups {
@@ -164,34 +318,64 @@ enum NativeRules {
                 return (Int(a.number) ?? 0, a.id) < (Int(b.number) ?? 0, b.id)
             }
             let location = root.appendingPathComponent(base)
+            let template = location.lastPathComponent
+            // Reserve runs across every existing echo, including echoes omitted in this import.
+            var pattern = NSRegularExpression.escapedPattern(for: template)
+            if records[ordered[0]].output?.entities["echo"] != nil {
+                pattern = pattern.replacingOccurrences(of: "_echo-0_", with: "_echo-[0-9]+_")
+                if let acquisition = template.split(separator: "_").first(where: { $0.hasPrefix("acq-") }),
+                   acquisition.hasSuffix("Echo0") || acquisition == "acq-echo0" {
+                    pattern = pattern.replacingOccurrences(of: String(acquisition) + "_", with: String(acquisition.dropLast()) + "[0-9]+_")
+                }
+            }
             var used: Set<Int> = [], existing = false
             if !workspace.outputDirectory.isEmpty {
                 for name in (try? FileManager.default.contentsOfDirectory(atPath: location.deletingLastPathComponent().path)) ?? [] {
                     guard let ext = [".nii.gz", ".nii", ".json", ".bval", ".bvec"].first(where: name.hasSuffix) else { continue }
                     let fileStem = String(name.dropLast(ext.count))
                     let noRun = fileStem.replacingOccurrences(of: "_run-[0-9]+(?=_)", with: "", options: .regularExpression)
-                    guard noRun == location.lastPathComponent else { continue }
+                    guard noRun.range(of: "^" + pattern + "$", options: .regularExpression) != nil else { continue }
                     existing = true
                     if let value = captures("_run-([0-9]+)(?=_)", fileStem).first.flatMap(Int.init) { used.insert(value) }
                     else { used.insert(1) } // Reserve the unnumbered acquisition as the first run.
                 }
             }
             let preferred = Set(ordered.compactMap { records[$0].output?.entities["run"].flatMap(Int.init) })
-            guard ordered.count > 1 || existing || !preferred.isEmpty else { continue }
-            for index in ordered {
-                var output = records[index].output!
-                let requested = output.entities["run"].flatMap(Int.init)
+            let acquisitions = Dictionary(grouping: ordered) { index in
+                let row = byID[records[index].id]!
+                return records[index].output?.entities["echo"] == nil ? row.id : row.acquisitionID
+            }
+            for siblings in acquisitions.values.sorted(by: { lhs, rhs in
+                let a = byID[records[lhs[0]].id]!, b = byID[records[rhs[0]].id]!
+                return (Int(a.number) ?? 0, a.id) < (Int(b.number) ?? 0, b.id)
+            }) {
+                let echoLabels = siblings.compactMap { records[$0].output?.entities["echo"].flatMap(Int.init) }
+                let requestedRuns = Set(siblings.compactMap { records[$0].output?.entities["run"].flatMap(Int.init) })
+                if Set(echoLabels).count != echoLabels.count || requestedRuns.count > 1 {
+                    for index in siblings {
+                        let issue = step("echo-family", "Conflicting names within this echo set.", "Use distinct echo or part labels and a common run number.", "echo", "Review echo assignment")
+                        records[index].status = "Needs review"
+                        records[index].issues.append(issue.title)
+                        records[index].reviewSteps?.append(issue)
+                    }
+                    continue
+                }
+                guard acquisitions.count > 1 || existing || !preferred.isEmpty else { continue }
+                let requested = requestedRuns.first
                 var run = requested ?? 1
                 if used.contains(run) || requested == nil && preferred.contains(run) {
                     run = requested.map { $0 < Int.max - 1 ? $0 + 1 : 1 } ?? 1
                     while used.contains(run) || preferred.contains(run) { run = run < Int.max - 1 ? run + 1 : 1 }
                 }
                 used.insert(run)
-                output.entities["run"] = String(format: "%02ld", run)
-                records[index].output = output
-                let series = byID[records[index].id]!, study = studies[series.studyID]!
-                records[index].preview = stem(study, output) + ".nii.gz"
-                records[index].issues.append("Assigned run-\(output.entities["run"]!) automatically; existing files are preserved.")
+                for index in siblings {
+                    var output = records[index].output!
+                    output.entities["run"] = String(format: "%02ld", run)
+                    records[index].output = output
+                    let series = byID[records[index].id]!, study = studies[series.studyID]!
+                    records[index].preview = stem(study, output, order: order) + series.imageExtension
+                    records[index].issues.append("Assigned run-\(output.entities["run"]!) automatically.")
+                }
             }
         }
     }

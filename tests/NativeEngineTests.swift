@@ -18,33 +18,26 @@ import Foundation
         throw NSError(domain: "Tests", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
     static func bytes(_ value: UInt32, _ count: Int = 4) -> Data { Data((0..<count).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }) }
-    static func element(_ tag: UInt32, _ vr: String, _ value: Data, implicit: Bool = false, bigEndian: Bool = false) -> Data {
-        func encode(_ value: UInt32, _ count: Int = 4) -> Data { let d = bytes(value,count); return bigEndian ? Data(d.reversed()) : d }
-        var data = encode(tag >> 16, 2) + encode(tag & 0xffff, 2)
-        if implicit { data += encode(UInt32(value.count)) }
-        else {
-            data += Data(vr.utf8)
-            if ["OB", "OW", "SQ", "UN", "UT"].contains(vr) { data += encode(0, 2) + encode(UInt32(value.count)) }
-            else { data += encode(UInt32(value.count), 2) }
-        }
-        return data + (bigEndian && vr == "US" ? Data(value.reversed()) : value)
+    static func element(_ tag: UInt32, _ vr: String, _ value: Data) -> Data {
+        var data = bytes(tag >> 16, 2) + bytes(tag & 0xffff, 2) + Data(vr.utf8)
+        if ["OB", "OW"].contains(vr) { data += bytes(0, 2) + bytes(UInt32(value.count)) }
+        else { data += bytes(UInt32(value.count), 2) }
+        return data + value
     }
     static func text(_ value: String, ui: Bool = false) -> Data {
         var data = Data(value.utf8)
         if data.count % 2 != 0 { data.append(ui ? 0 : 32) }
         return data
     }
-    static func fixture(number: Int = 1, slice: Int = 0, name: String = "MPRAGE", syntax: String = "1.2.840.10008.1.2.1", nested: Bool = false, frames: String? = nil) -> Data {
+    static func fixture(number: Int = 1, slice: Int = 0, name: String = "MPRAGE") -> Data {
         let sop = "1.2.826.0.1.3680043.10.543.\(number).\(slice + 1)", sopClass = "1.2.840.10008.5.1.4.1.1.4"
-        let implicit = syntax == "1.2.840.10008.1.2"
-        let bigEndian = syntax == "1.2.840.10008.1.2.2"
         var meta = element(0x00020001, "OB", Data([0, 1]))
         meta += element(0x00020002, "UI", text(sopClass, ui: true))
         meta += element(0x00020003, "UI", text(sop, ui: true))
-        meta += element(0x00020010, "UI", text(syntax, ui: true))
+        meta += element(0x00020010, "UI", text("1.2.840.10008.1.2.1", ui: true))
         meta += element(0x00020012, "UI", text("1.2.826.0.1.3680043.10.543", ui: true))
         var data = Data(repeating: 0, count: 128) + Data("DICM".utf8) + element(0x00020000, "UL", bytes(UInt32(meta.count))) + meta
-        var fields: [(UInt32, String, Data)] = [
+        let fields: [(UInt32, String, Data)] = [
             (0x00080005,"CS",text("ISO_IR 192")), (0x00080008,"CS",text("ORIGINAL\\PRIMARY\\M\\ND")),
             (0x00080016,"UI",text(sopClass,ui:true)), (0x00080018,"UI",text(sop,ui:true)),
             (0x00080020,"DA",text("20260101")), (0x00080030,"TM",text("120000")),
@@ -64,34 +57,12 @@ import Foundation
             (0x00280030,"DS",text("1\\1")), (0x00280100,"US",bytes(16,2)),
             (0x00280101,"US",bytes(16,2)), (0x00280102,"US",bytes(15,2)), (0x00280103,"US",bytes(0,2))
         ]
-        if let frames { fields.append((0x00280008,"IS",text(frames))) }
-        if nested {
-            func mark(_ tag: UInt32, _ length: UInt32) -> Data {
-                func enc(_ x: UInt32, _ n: Int) -> Data { let d = bytes(x,n); return bigEndian ? Data(d.reversed()) : d }
-                return enc(tag >> 16,2) + enc(tag & 0xffff,2) + enc(length,4)
-            }
-            let child = element(0x0008103e,"LO",text("WRONG NESTED NAME"),implicit:implicit,bigEndian:bigEndian)
-            fields.append((0x00081110, "SQ", mark(0xfffee000, UInt32.max) + child + mark(0xfffee00d,0)))
-        }
         var dataset = Data()
-        for (tag,vr,value) in fields.sorted(by: { $0.0 < $1.0 }) { dataset += element(tag,vr,value,implicit:implicit,bigEndian:bigEndian) }
+        for (tag,vr,value) in fields.sorted(by: { $0.0 < $1.0 }) { dataset += element(tag,vr,value) }
         var pixels = Data()
         for value in 0..<256 { pixels += bytes(UInt32(value + slice), 2) }
-        dataset += element(0x7fe00010,"OW",pixels,implicit:implicit,bigEndian:bigEndian)
-        if syntax == "1.2.840.10008.1.2.1.99" {
-            var stream = z_stream()
-            precondition(deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK)
-            defer { deflateEnd(&stream) }
-            var compressed = [UInt8](repeating: 0, count: dataset.count * 2 + 256)
-            dataset.withUnsafeMutableBytes { raw in
-                stream.next_in = raw.bindMemory(to: UInt8.self).baseAddress; stream.avail_in = uInt(raw.count)
-                compressed.withUnsafeMutableBufferPointer { out in
-                    stream.next_out = out.baseAddress; stream.avail_out = uInt(out.count)
-                    precondition(deflate(&stream, Z_FINISH) == Z_STREAM_END)
-                }
-            }
-            data += Data(compressed.prefix(Int(stream.total_out)))
-        } else { data += dataset }
+        dataset += element(0x7fe00010,"OW",pixels)
+        data += dataset
         return data
     }
     static func zip(_ name: String, contents: Data, mode: UInt32 = 0o100600) -> Data {
@@ -108,80 +79,49 @@ import Foundation
         local += pack([(0x06054b50,4),(0,2),(0,2),(1,2),(1,2),(UInt32(central.count),4),(offset,4),(0,2)])
         return local
     }
-    static func main() throws {
+    static let studyID = "1.2.826.0.1.3680043.10.543.100"
+
+    static func testWorkspace() -> ImportWorkspace {
+        ImportWorkspace(studies: [StudyAssignment(id: studyID, date: "", description: "", patientID: "",
+                                                  participant: "001", session: "01", labelsEdited: false)])
+    }
+
+    static func testSeries(_ number: Int, _ name: String) -> DICOMSeries {
+        var row = DICOMSeries(id: "test-\(number)", studyID: studyID, number: String(number), name: name,
+                              headers: ["SeriesDescription": name, "ProtocolName": "SHARED_STUDY_PROTOCOL",
+                                        "ImageType": "ORIGINAL\\PRIMARY\\M\\ND"],
+                              warnings: [], decision: "rule", reason: "", volumeCount: 1, volumeEvidence: "Test fixture")
+        row.suggestion = NativeRules.guess(row)
+        return row
+    }
+
+    static func main() async throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent("bidswiz-native-tests-" + UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
+        try exportStagingCleanup(root)
         try converterDiscovery(root)
+        try bulkImport(root)
+        try reviewEchoFamilies(root)
         let inputs = root.appendingPathComponent("inputs"), output = root.appendingPathComponent("bids")
         try fm.createDirectory(at: inputs, withIntermediateDirectories: true)
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
         let quiet = NativeProgress { _ in }
-        for (name, syntax) in [("explicit", "1.2.840.10008.1.2.1"), ("implicit", "1.2.840.10008.1.2"), ("jpeg", "1.2.840.10008.1.2.4.50"), ("big-endian", "1.2.840.10008.1.2.2"), ("deflated", "1.2.840.10008.1.2.1.99")] {
-            let file = root.appendingPathComponent(name + ".dcm")
-            try fixture(name: "T2_é", syntax: syntax, nested: true).write(to: file)
-            let header = try NativeDICOM.read(file.path)
-            try check(header.values["SeriesDescription"] == "T2_é", "Top-level UTF-8 header must survive \(name) encoding")
-            try check(header.values["Rows"] == "16" && header.values["ImageType"] == "ORIGINAL\\PRIMARY\\M\\ND", "Numeric and multivalue headers")
-        }
-        for syntax in ["1.2.840.10008.1.2", "1.2.840.10008.1.2.1", "1.2.840.10008.1.2.2"] {
-            let encoded = fixture(syntax: syntax)
-            let metaLength = (0..<4).reduce(UInt32(0)) { $0 | UInt32(encoded[140 + $1]) << ($1 * 8) }
-            let bare = root.appendingPathComponent("bare.dcm")
-            try encoded.dropFirst(144 + Int(metaLength)).write(to: bare)
-            let header = try NativeDICOM.read(bare.path)
-            try check(header.values["Rows"] == "16" && header.values["SeriesDescription"] == "MPRAGE", "Bare dataset detection for " + syntax)
-        }
-        let shortPixels = root.appendingPathComponent("short-pixels.dcm")
-        try fixture().dropLast(128).write(to: shortPixels)
-        let shortHeader = try NativeDICOM.read(shortPixels.path)
-        try check(shortHeader.warnings.contains { $0.contains("truncated") }, "Truncated pixel length must produce actionable header warning")
-        let brokenDeflate = root.appendingPathComponent("broken-deflate.dcm")
-        let compressed = fixture(syntax: "1.2.840.10008.1.2.1.99")
-        try compressed.prefix(300).write(to: brokenDeflate)
-        try fails("Truncated deflated header must fail") { _ = try NativeDICOM.read(brokenDeflate.path) }
-        for syntax in ["9.9.9"] {
-            let file = root.appendingPathComponent("unsupported.dcm"); try fixture(syntax: syntax).write(to: file)
-            try fails("Unsupported syntax must not be indexed") { _ = try NativeDICOM.read(file.path) }
-        }
-        let raw = root.appendingPathComponent("raw.dcm"); try Data([8,0,0,0,4,0,0,0]).write(to: raw)
-        try fails("Raw datasets must be reported as unsupported") { _ = try NativeDICOM.read(raw.path) }
-        let truncated = root.appendingPathComponent("truncated.dcm"); try fixture().prefix(200).write(to: truncated)
-        try fails("Truncated metadata must fail") { _ = try NativeDICOM.read(truncated.path) }
+        var workspace = testWorkspace()
+        workspace.outputDirectory = output.path
         for n in 1...5 {
             let name = n <= 2 ? "MPRAGE\(n)" : n <= 4 ? "T2_AX\(n)" : "LOCALIZER"
             let folder = inputs.appendingPathComponent("series\(n)"); try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             for slice in 0..<8 { try fixture(number: n, slice: slice, name: name).write(to: folder.appendingPathComponent("\(slice).dcm")) }
+            workspace.series.append(testSeries(n, name))
         }
-        try fm.copyItem(at: inputs.appendingPathComponent("series1/0.dcm"), to: inputs.appendingPathComponent("duplicate.dcm"))
         var updates: [JobProgress] = []
-        var workspace = try NativeImport.index(paths: [inputs.path], cache: root.appendingPathComponent("cache").path, output: output.path, progress: NativeProgress { updates.append($0) })
-        try check(workspace.series.count == 5 && workspace.series.allSatisfy { $0.files.count == 8 && $0.volumeCount == nil }, "Series grouping, SOP deduplication and honest volume evidence")
-        try check(updates.contains { $0.stage == "Reading DICOM headers" && $0.completed == 41 && $0.total == 41 }, "Header progress must reach total")
-        let invalidFrames = root.appendingPathComponent("invalid-frames.dcm")
-        try fixture(frames: "-5").write(to: invalidFrames)
-        let invalidWorkspace = try NativeImport.index(paths: [invalidFrames.path], cache: root.appendingPathComponent("invalid-cache").path, output: output.path, progress: quiet)
-        try check(invalidWorkspace.series.first?.warnings.contains { $0.contains("NumberOfFrames") } == true, "Invalid frame counts must require review")
-        let tgz = root.appendingPathComponent("inputs.tgz")
-        let tar = Process(); tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-        tar.arguments = ["-czf", tgz.path, "-C", inputs.path, "series1"]
-        try tar.run(); tar.waitUntilExit()
-        try check(tar.terminationStatus == 0, "Create synthetic tgz fixture")
-        let tarred = try NativeImport.index(paths: [tgz.path], cache: root.appendingPathComponent("tar-cache").path, output: output.path, progress: quiet)
-        try check(tarred.series.count == 1 && tarred.series[0].files.count == 8, "TGZ import preserves series membership")
-        let archive = root.appendingPathComponent("input.zip"); try zip("one.dcm", contents: fixture()).write(to: archive)
-        let zipped = try NativeImport.index(paths: [archive.path], cache: root.appendingPathComponent("zip-cache").path, output: output.path, progress: quiet)
-        try check(zipped.series.count == 1, "ZIP indexing")
-        for (name,mode) in [("../escape.dcm",UInt32(0o100600)), ("link.dcm",UInt32(0o120777))] {
-            try zip(name, contents: Data("target".utf8), mode: mode).write(to: archive)
-            try fails("Unsafe ZIP must be rejected") { _ = try NativeImport.index(paths: [archive.path], cache: root.appendingPathComponent(UUID().uuidString).path, output: output.path, progress: quiet) }
-        }
+        let archives = try archiveChecks(root, inputs: inputs)
         var config = ProtocolConfiguration()
         for series in workspace.series {
             let type = Int(series.number)! <= 2 ? "T1w" : "T2w"
             config.rules.append(MappingRule(id: series.number, name: series.name, conditions: [MatchCondition(field: "SeriesDescription", value: series.name)], action: series.number == "5" ? "exclude" : "include", output: BIDSAssignment(suffix: type, entities: ["run": "1"])))
         }
-        workspace.studies[0].confirmed = true
         var records = NativeRules.assess(workspace, config)
         try check(records.filter { $0.status == "Included" }.count == 4, "Duplicated explicit runs should not block export")
         try check(records[0].preview.hasSuffix("run-01_T1w.nii.gz") && records[1].preview.hasSuffix("run-02_T1w.nii.gz") && records[2].preview.hasSuffix("run-01_T2w.nii.gz") && records[3].preview.hasSuffix("run-02_T2w.nii.gz"), "Independent T1/T2 runs in series order")
@@ -228,63 +168,598 @@ import Foundation
         let nativeData = try JSONEncoder().encode(config)
         let imported = try NativeConfiguration.load(nativeData)
         try check(imported.config?.rules == config.rules, "Configuration roundtrip")
+        var alternatives = MappingRule(conditions: [MatchCondition(value: "MPRAGE1"), MatchCondition(value: "MPRAGE2")])
+        try check(!workspace.series.contains { NativeRules.matches(alternatives, $0) }, "Legacy conditions combine with AND")
+        alternatives.matchAnyCondition = true
+        let anyConfig = ProtocolConfiguration(rules: [alternatives])
+        let savedAny = try NativeConfiguration.load(JSONEncoder().encode(anyConfig)).config!
+        try check(workspace.series.filter { NativeRules.matches(savedAny.rules[0], $0) }.count == 2, "OR survives native save and reload")
+        let portable = try NativeDcm2BidsExport.make(anyConfig, workspace: ImportWorkspace())
+        let reloaded = try NativeConfiguration.load(JSONEncoder().encode(portable)).config!
+        try check(portable.descriptions.count == 1 && reloaded.rules[0].blockedReasons.isEmpty &&
+                  workspace.series.filter { NativeRules.matches(reloaded.rules[0], $0) }.count == 2,
+                  "Same-header alternatives export as a single dcm2bids any comparison and import again")
+        alternatives.conditions[1] = MatchCondition(field: "Modality", value: "MR")
+        try check(NativeRules.matches(alternatives, workspace.series[0]), "OR can span different header fields")
+        try fails("External export must not silently turn a cross-header OR into AND") {
+            _ = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [alternatives]), workspace: workspace)
+        }
+        let oldProtocol = try NativeConfiguration.load(Data(#"{"schemaVersion":1,"rules":[]}"#.utf8)).config
+        try check(oldProtocol?.matchBlipEchoes == true, "Older protocols default to matching corresponding echoes")
+        let sharedProtocol = try NativeConfiguration.load(JSONEncoder().encode(ProtocolConfiguration(matchBlipEchoes: false))).config
+        try check(sharedProtocol?.matchBlipEchoes == false, "The shared-estimate choice survives a configuration round trip")
+        let dcmExport = try NativeDcm2BidsExport.make(recipeConfig, workspace: workspace)
+        try check(dcmExport.descriptions.count == 4 && !dcmExport.case_sensitive, "Export includes positive reusable rules with the native case setting")
+        try check(dcmExport.descriptions[0].sidecar_changes["IntendedFor"] == .array([.string(dcmExport.descriptions[2].id!)]) &&
+                  dcmExport.descriptions[0].sidecar_changes["B0FieldIdentifier"] == dcmExport.descriptions[2].sidecar_changes["B0FieldSource"],
+                  "Export links saved association source and target descriptions")
+        let echoInput = Data(#"{"descriptions":[{"datatype":"func","suffix":"bold","echo":3,"custom_entities":["task-rest","acq-me","echo"],"criteria":{"SeriesDescription":"rest*","EchoNumber":4}}]}"#.utf8)
+        let echoConfig = try NativeConfiguration.load(echoInput).config!
+        let echoRow = try NativeDcm2BidsExport.make(echoConfig, workspace: ImportWorkspace()).descriptions[0]
+        try check(echoRow.criteria["EchoNumber"] == .number(4) && echoRow.custom_entities == ["task-rest","acq-me","echo-4"],
+                  "dcm2bids export resolves the fourth echo from its criterion")
+        let externalData = try JSONEncoder().encode(NativeDcm2BidsExport.make(echoConfig, workspace: ImportWorkspace()))
+        let roundTrip = try NativeConfiguration.load(externalData)
+        try check(roundTrip.config?.rules[0].blockedReasons.isEmpty == true, "The embedded usage field is safe to reimport")
+        let externalURL = root.appendingPathComponent("O'Brien protocol.dcm2bids.json")
+        let scriptURL = externalURL.deletingPathExtension().appendingPathExtension("command.zsh")
+        try ExternalCommand.dcm2bids.save(externalData, to: externalURL, includeScript: false)
+        try check(!fm.fileExists(atPath: scriptURL.path), "Saving just the configuration creates one file")
+        try ExternalCommand.dcm2bids.save(externalData, to: externalURL, includeScript: true)
+        let shell = try String(contentsOf: scriptURL, encoding: .utf8)
+        try check(shell.contains(#"'O'\''Brien protocol.dcm2bids.json'"#), "The optional script quotes the actual sibling filename")
+        try Data("custom script".utf8).write(to: scriptURL)
+        try fails("An edited companion must survive a second export") {
+            try ExternalCommand.dcm2bids.save(Data(), to: externalURL, includeScript: true)
+        }
+        let preservedConfig = try Data(contentsOf: externalURL)
+        try check(preservedConfig == externalData, "A companion name conflict also preserves the configuration")
+        try sessionCommand(root)
+        var heudiWorkspace = workspace
+        heudiWorkspace.autoAssociateBlips = false
+        var quoted = recipeConfig
+        quoted.name = "O'Brien's ''' protocol"
+        let heuristic = try NativeHeuDiConvExport.make(quoted, workspace: heudiWorkspace)
+        try check(heuristic.contains(ExternalCommand.heudiconv.example) && heuristic.contains(#"\u0027"#) &&
+                  heuristic.contains(#""autoBlips" : false"#) && !heuristic.contains(workspace.outputDirectory),
+                  "The standalone heuristic includes portable usage, escaped rule data and the selected blip setting")
+        var volumeConfig = config
+        volumeConfig.rules[0].minimumVolumes = 20
+        try fails("Unsupported volume checks must be reported before writing a dcm2bids file") { _ = try NativeDcm2BidsExport.make(volumeConfig, workspace: workspace) }
+        var blankSession = workspace
+        blankSession.studies[0].session = ""
+        _ = try NativeConversion.preflight(blankSession, config, NativeRules.assess(blankSession, config))
+        try check(NativeConversion.studyLabelIssues(blankSession, records).isEmpty && !blankSession.studies[0].labelsEdited,
+                  "Valid suggested labels and sessionless datasets can export immediately")
+        blankSession.studies[0].participant = ""
+        try check(!NativeConversion.studyLabelIssues(blankSession, records).isEmpty, "Empty participant blocks conversion")
+        var duplicateStudy = workspace.studies[0]
+        duplicateStudy.id += "-copy"
+        blankSession = workspace
+        blankSession.studies.append(duplicateStudy)
+        blankSession.series[0].studyID = duplicateStudy.id
+        try check(NativeConversion.studyLabelIssues(blankSession, records).count == 2, "Both duplicate study assignments are identified")
         let dcm2bids = Data(#"{"descriptions":[{"datatype":"anat","suffix":"T1w","criteria":{"SeriesDescription":"MPRAGE*","EchoTime":3}}]}"#.utf8)
         let migrated = try NativeConfiguration.load(dcm2bids)
         try check(migrated.config?.rules.first?.blockedReasons.isEmpty == false, "Unsupported sidecar criteria must remain disabled")
         try check(NativeConversion.converterFraction("Progress: 0.45") == 0.45 && NativeConversion.converterFraction("<filter-progress>0.8</filter-progress>") == 0.8, "Converter progress parsing")
-        // A shell fake records only staged files; a failed later series must not
-        // publish any earlier outputs. This checks the actual process boundary.
-        let fake = root.appendingPathComponent("fake-converter"), marker = root.appendingPathComponent("staged-counts")
-        let script = """
-        #!/bin/sh
-        output=""
-        while [ "$#" -gt 0 ]; do
-          if [ "$1" = "-o" ]; then shift; output="$1"; fi
-          last="$1"; shift
-        done
-        find "$last" -type f | wc -l >> '\(marker.path)'
-        count=$(wc -l < '\(marker.path)')
-        printf 'Progress: 0.5\\n'
-        if [ "$count" -gt 1 ]; then exit 7; fi
-        printf 'synthetic-placeholder' > "$output/converted.nii"
-        printf '{}' > "$output/converted.json"
-        exit 0
-        """
-
-        try script.write(to: fake, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
-        try fails("Converter failure must fail batch") { _ = try NativeConversion.convert(workspace: workspace, config: config, executable: fake.path, progress: quiet) }
-        let counts = try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        try check(counts.split(whereSeparator: \.isWhitespace).map(String.init) == ["8","8"], "Only the included series' DICOM files reach dcm2niix")
-        let afterFailure = try fm.subpathsOfDirectory(atPath: output.path)
-        try check(!afterFailure.contains { $0.hasSuffix(".nii") || $0.hasSuffix(".nii.gz") }, "Later series failure cannot publish earlier converted outputs")
-        var changed = workspace; changed.series[0].files[0].size += 1
-        try fails("Changed input must fail before converter runs") { _ = try NativeConversion.convert(workspace: changed, config: config, executable: fake.path, progress: quiet) }
         let preserved = try Data(contentsOf: occupied)
         try check(preserved == Data("preserve".utf8), "Existing file remains unchanged")
         let converter = NativeConverterLocation.resolve(override: ProcessInfo.processInfo.environment["BIDSWIZ_DCM2NIIX"] ?? "").path
         if fm.isExecutableFile(atPath: converter) {
+            var bulk = try NativeImport.index(paths: [inputs.path], cache: root.appendingPathComponent("bulk-real").path,
+                                              output: output.path, executable: converter, progress: NativeProgress { updates.append($0) })
+            try check(bulk.series.allSatisfy { series in
+                updates.contains { $0.stage == "Importing with dcm2niix" && $0.detail.contains("Writing series " + series.number + " · " + series.name) }
+            }, "Real dcm2niix reports every synthetic series by number and description during conversion")
+            for archive in archives {
+                let cache = root.appendingPathComponent(UUID().uuidString)
+                let imported = try NativeImport.index(paths: [archive.path], cache: cache.path,
+                                                      output: output.path, executable: converter, progress: quiet)
+                try check(imported.series.map(\.id) == bulk.series.map(\.id) &&
+                          imported.series.map(\.volumeCount) == bulk.series.map(\.volumeCount),
+                          "Real dcm2niix import from " + archive.lastPathComponent + " matches the folder")
+                let remaining = try fm.contentsOfDirectory(atPath: cache.path)
+                try check(remaining.count == 1, "Only the converted image cache survives archive import")
+            }
+            try check(bulk.series.count == 5 && bulk.studies.map(\.id) == workspace.studies.map(\.id), "Whole-folder dcm2niix import groups real outputs by study")
+            try check(bulk.series.allSatisfy { $0.volumeCount == 1 && $0.headers["EchoTime"] == "3" && $0.headers["RepetitionTime"] == "2000" }, "Real NIfTI dimensions and rule timing units")
+            try check(NativeRules.assess(bulk, config).map(\.status) == NativeRules.assess(workspace, config).map(\.status), "Converted sidecars match the expected rule assignments")
+            let cached = try await NativeScanPreview.load(series: bulk.series[0])
+            try check(cached.count == 3, "A converted MRI image has three center-plane previews")
+            var broken = bulk
+            broken.series[1].convertedImage = nil
+            try fails("A missing cached image must require reimport") {
+                _ = try NativeConversion.convert(workspace: broken, config: config, progress: quiet)
+            }
+            let afterFailure = try fm.subpathsOfDirectory(atPath: output.path)
+            try check(!afterFailure.contains { $0.hasSuffix(".nii") || $0.hasSuffix(".nii.gz") }, "A later cache failure rolls back the whole export")
+            bulk.outputDirectory = root.appendingPathComponent("bulk-real-output").path
+            try fm.createDirectory(atPath: bulk.outputDirectory, withIntermediateDirectories: true)
+            let bulkResult = try NativeConversion.convert(workspace: bulk, config: recipeConfig, progress: quiet)
+            try check(bulkResult.files?.count == 4, "Real import exports four included images without rerunning dcm2niix")
+            let bulkSource = bulkResult.assessments!.first { $0.ruleID == "1" }!
+            let sourceSidecar = URL(fileURLWithPath: bulk.outputDirectory).appendingPathComponent(bulkSource.previewStem + ".json")
+            let published = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: sourceSidecar))
+            try check(published["IntendedFor"] != nil && published["StudyInstanceUID"] == nil, "Bulk export writes associations and retains anonymized metadata")
             let (_, version) = try NativeConversion.runConverter(converter, arguments: ["--version"], timeout: 10) { _ in }
             try check(version.contains("dcm2niiX") || version.contains("dcm2niix"), "Settings version query reads real dcm2niix output, including a nonzero version exit status")
-            let result = try NativeConversion.convert(workspace: workspace, config: recipeConfig, executable: converter, progress: NativeProgress { updates.append($0) })
+            bulk.outputDirectory = output.path
+            bulk.studies[0].participant = workspace.studies[0].participant
+            let result = try NativeConversion.convert(workspace: bulk, config: recipeConfig, progress: NativeProgress { updates.append($0) })
             try check(result.files?.count == 4, "Actual dcm2niix conversion of repeated T1/T2 series")
             for name in result.files ?? [] {
                 let nifti = output.appendingPathComponent(name)
                 try check(fm.fileExists(atPath: nifti.path) && fm.fileExists(atPath: output.appendingPathComponent(String(name.dropLast(name.hasSuffix(".nii.gz") ? 7 : 4)) + ".json").path), "NIfTI and sidecar publication: " + name + " ; existing: " + ((try? fm.subpathsOfDirectory(atPath: output.path)) ?? []).joined(separator: ","))
             }
-            let sourceRecord = result.assessments!.first { $0.id == workspace.series[0].id }!
-            let targetRecord = result.assessments!.first { $0.id == workspace.series[2].id }!
+            let sourceRecord = result.assessments!.first { $0.id == bulk.series[0].id }!
+            let targetRecord = result.assessments!.first { $0.id == bulk.series[2].id }!
             let sourceJSON = try JSONDecoder().decode([String:JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(String(sourceRecord.preview.dropLast(7)) + ".json")))
             let targetJSON = try JSONDecoder().decode([String:JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(String(targetRecord.preview.dropLast(7)) + ".json")))
             try check(sourceJSON["B0FieldIdentifier"] == targetJSON["B0FieldSource"], "Association identifiers agree")
             if case .array(let targets) = sourceJSON["IntendedFor"] {
                 try check(targets.count == 1 && targets[0] == .string("bids::" + targetRecord.preview), "Association references use allocated run filenames")
             } else { throw Engine.engineError("Missing IntendedFor") }
-            let later = NativeRules.assess(workspace,config)
+            let later = NativeRules.assess(bulk,config)
             try check(later[0].preview.hasSuffix("run-04_T1w.nii.gz") && later[2].preview.hasSuffix("run-03_T2w.nii.gz"), "Subsequent imports advance beyond existing exports")
             try check(updates.contains { $0.stage == "Series converted" && $0.completed == 4 }, "Conversion progress completes")
         } else { print("SKIP: real conversion; set BIDSWIZ_DCM2NIIX to test it.") }
         print("Passed \(checks) native checks.")
+    }
+
+    static func archiveChecks(_ root: URL, inputs: URL) throws -> [URL] {
+        let fm = FileManager.default, quiet = NativeProgress { _ in }
+        func makeArchive(_ name: String, args: [String], paths: [String]) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            let tar = Process()
+            tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            tar.arguments = ["-cf", url.path, "--no-mac-metadata"] + args + ["-C", inputs.path] + paths
+            try tar.run()
+            tar.waitUntilExit()
+            try check(tar.terminationStatus == 0, "Create fixture " + name)
+            return url
+        }
+        let formats = [("inputs.zip", ["--format", "zip"]), ("inputs.tar", []), ("inputs.tgz", ["-z"])]
+        let archives = try formats.map { try makeArchive($0.0, args: $0.1, paths: ["."]) }
+        for archive in archives {
+            let dest = root.appendingPathComponent(UUID().uuidString)
+            var bytes: Int64 = 0, entries = 0
+            try NativeArchive.extract(archive, into: dest, bytes: &bytes, entries: &entries, progress: quiet)
+            var expectedBytes: Int64 = 0
+            for n in 1...5 {
+                for slice in 0..<8 {
+                    let path = "series\(n)/\(slice).dcm"
+                    let expected = try Data(contentsOf: inputs.appendingPathComponent(path))
+                    let actual = try Data(contentsOf: dest.appendingPathComponent(path))
+                    try check(actual == expected, "Archive preserves each DICOM byte for byte")
+                    expectedBytes += Int64(expected.count)
+                }
+            }
+            try check(bytes == expectedBytes && entries == 46, "Count directories, files and expanded bytes")
+        }
+        let alias = root.appendingPathComponent("inputs.tar.gz")
+        try fm.linkItem(at: archives[2], to: alias)
+        // Exercise escaped names and multiple reads from a single member at the exact budget.
+        let named = inputs.appendingPathComponent("  café\t[1]\nscan.dcm")
+        let payload = Data((0..<160_000).map { UInt8(truncatingIfNeeded: $0) })
+        try payload.write(to: named)
+        defer { try? fm.removeItem(at: named) }
+        let namedArchive = try makeArchive("names.tar", args: [], paths: [named.lastPathComponent])
+        let namedDest = root.appendingPathComponent(UUID().uuidString)
+        var usedBytes = NativeArchive.byteLimit - Int64(payload.count), usedEntries = NativeArchive.entryLimit - 1
+        try NativeArchive.extract(namedArchive, into: namedDest, bytes: &usedBytes, entries: &usedEntries, progress: quiet)
+        let restored = try Data(contentsOf: namedDest.appendingPathComponent(named.lastPathComponent))
+        try check(restored == payload && usedBytes == NativeArchive.byteLimit && usedEntries == NativeArchive.entryLimit,
+                  "Escaped filenames, multi-chunk files, and limits at the inclusive boundary")
+        let sample = root.appendingPathComponent("single.zip")
+        let content = Data("scan".utf8)
+        func reject(_ url: URL, usedBytes: Int64 = 0, usedEntries: Int = 0) throws {
+            let dest = root.appendingPathComponent(UUID().uuidString)
+            var bytes = usedBytes, entries = usedEntries
+            try fails("Archive or limit must be rejected") {
+                try NativeArchive.extract(url, into: dest, bytes: &bytes, entries: &entries, progress: quiet)
+            }
+            try check(!fm.fileExists(atPath: dest.path) && bytes == usedBytes && entries == usedEntries,
+                      "A failed archive releases staging and preserves the selection's counters")
+        }
+        try zip("one.dcm", contents: content).write(to: sample)
+        try reject(sample, usedBytes: NativeArchive.byteLimit - 3)
+        try reject(sample, usedEntries: NativeArchive.entryLimit)
+        for (name, mode) in [("../escape", UInt32(0o100600)), ("/absolute", 0o100600),
+                             ("folder\\..\\escape", 0o100600), ("volume:name", 0o100600), ("link", 0o120777)] {
+            try zip(name, contents: content, mode: mode).write(to: sample)
+            try reject(sample)
+        }
+        var corrupt = zip("one.dcm", contents: content)
+        corrupt[30 + "one.dcm".utf8.count] ^= 0xff
+        try corrupt.write(to: sample)
+        try reject(sample)
+        let duplicate = try makeArchive("duplicate.tar", args: [], paths: ["series1/0.dcm", "series1/0.dcm"])
+        try reject(duplicate)
+        let metadata = inputs.appendingPathComponent("__MACOSX")
+        try fm.createDirectory(at: metadata, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: metadata) }
+        try content.write(to: metadata.appendingPathComponent("._hardlink"))
+        try content.write(to: inputs.appendingPathComponent("hardlink"))
+        let withMetadata = try makeArchive("metadata.zip", args: ["--format", "zip"], paths: ["hardlink", "__MACOSX/._hardlink"])
+        try fm.removeItem(at: inputs.appendingPathComponent("hardlink"))
+        try reject(withMetadata, usedEntries: NativeArchive.entryLimit - 1)
+        try reject(withMetadata, usedBytes: NativeArchive.byteLimit - Int64(content.count))
+        let linked = inputs.appendingPathComponent("hardlink")
+        try fm.linkItem(at: inputs.appendingPathComponent("series1/0.dcm"), to: linked)
+        defer { try? fm.removeItem(at: linked) }
+        try reject(makeArchive("hardlink.tgz", args: ["-z"], paths: ["series1/0.dcm", "hardlink"]))
+        let fifo = inputs.appendingPathComponent("fifo")
+        guard mkfifo(fifo.path, 0o600) == 0 else { throw Engine.engineError("Cannot create test FIFO") }
+        defer { try? fm.removeItem(at: fifo) }
+        try reject(makeArchive("fifo.tar", args: [], paths: ["fifo"]))
+        return archives + [alias]
+    }
+
+    static func exportStagingCleanup(_ root: URL) throws {
+        let fm = FileManager.default
+        let cache = root.appendingPathComponent(UUID().uuidString)
+        let output = root.appendingPathComponent("removable-output")
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        try fm.createDirectory(at: output, withIntermediateDirectories: true)
+        let image = cache.appendingPathComponent("review.nii")
+        try Data([1]).write(to: image)
+        let stage = try NativeTemporaryFiles.createStage(in: output, cache: cache)
+        let receipt = cache.appendingPathComponent(stage.lastPathComponent)
+        let published = output.appendingPathComponent("published.nii")
+        try Data([2]).write(to: published)
+        let offline = root.appendingPathComponent("offline")
+        try fm.moveItem(at: output, to: offline)
+        NativeTemporaryFiles.releaseImport(cache)
+        try check(!fm.fileExists(atPath: image.path) && fm.fileExists(atPath: receipt.path),
+                  "An offline export keeps only its cleanup receipt")
+        try fm.moveItem(at: offline, to: output)
+        let foreign = output.appendingPathComponent(NativeTemporaryFiles.stagePrefix + UUID().uuidString)
+        try fm.createDirectory(at: foreign, withIntermediateDirectories: false)
+        try Data(output.path.utf8).write(to: cache.appendingPathComponent(foreign.lastPathComponent))
+        NativeTemporaryFiles.releaseImport(cache)
+        try check(!fm.fileExists(atPath: stage.path) && !fm.fileExists(atPath: cache.path) &&
+                  fm.fileExists(atPath: published.path) && fm.fileExists(atPath: foreign.path),
+                  "Reconnected export cleanup removes only the recorded, owned staging directory")
+    }
+
+    static func sessionCommand(_ root: URL) throws {
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let directory = root.appendingPathComponent("runner with spaces")
+        let scratch = directory.appendingPathComponent("temporary configs")
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let stub = directory.appendingPathComponent("dcm2bids")
+        try """
+        #!/bin/sh
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            -s) [ "$2" = "$EXPECTED_SESSION" ] || exit 2 ;;
+            -c) /bin/cp "$2" "$CAPTURE" || exit 3 ;;
+          esac
+          shift 2
+        done
+        exit "$CONVERTER_STATUS"
+        """.write(to: stub, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let source = Data(#"{"descriptions":[{"sidecar_changes":{"B0FieldIdentifier":"first","B0FieldSource":["first","second"],"IntendedFor":["bold"]}}]}"#.utf8)
+        let config = directory.appendingPathComponent("O'Brien.json")
+        let capture = directory.appendingPathComponent("captured.json")
+        try ExternalCommand.dcm2bids.save(source, to: config, includeScript: true)
+        for (argument, label, status) in [("", "", 0), ("01", "01", 0), ("ses-02", "02", 7)] {
+            let runner = Process()
+            runner.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            runner.arguments = [directory.appendingPathComponent("O'Brien.command.zsh").path, "inputs", "001", "outputs"] + (argument.isEmpty ? [] : [argument])
+            runner.environment = ["PATH": directory.path + ":/usr/bin:/bin", "TMPDIR": scratch.path,
+                                  "EXPECTED_SESSION": label, "CONVERTER_STATUS": String(status), "CAPTURE": capture.path]
+            try runner.run()
+            runner.waitUntilExit()
+            try check(runner.terminationStatus == Int32(status), "The companion propagates the converter's exit status")
+            let captured = try JSONDecoder().decode([String: [[String: [String: JSONValue]]]].self, from: Data(contentsOf: capture))
+            let changes = captured["descriptions"]?.first?["sidecar_changes"]
+            let suffix = label.isEmpty ? "" : "_ses-" + label
+            try check(changes?["B0FieldIdentifier"] == .string("first" + suffix) &&
+                      changes?["B0FieldSource"] == .array([.string("first" + suffix), .string("second" + suffix)]) &&
+                      changes?["IntendedFor"] == .array([.string("bold")]), "Only correction identifiers receive the session suffix")
+            let remaining = try fm.contentsOfDirectory(atPath: scratch.path)
+            let original = try Data(contentsOf: config)
+            try check(remaining.isEmpty && original == source, "The reusable config survives and temporary configs are removed")
+        }
+    }
+
+    static func bulkImport(_ root: URL) throws {
+        let fm = FileManager.default
+        let fixtures = root.appendingPathComponent("converter fixtures")
+        let output = root.appendingPathComponent("bulk dataset")
+        for directory in [fixtures, output] { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
+        func nifti(_ dimensions: [UInt32], bigEndian: Bool) -> Data {
+            func field(_ value: UInt32, _ size: Int) -> Data {
+                let data = bytes(value, size)
+                return bigEndian ? Data(data.reversed()) : data
+            }
+            var data = Data(repeating: 0, count: 352)
+            data.replaceSubrange(0..<4, with: field(348, 4))
+            for (i, value) in ([UInt32(dimensions.count)] + dimensions).enumerated() {
+                let offset = 40 + 2 * i
+                data.replaceSubrange(offset..<offset + 2, with: field(value, 2))
+            }
+            data.replaceSubrange(344..<348, with: [110, 43, 49, 0])
+            return data
+        }
+        // Asymmetric scalar data makes transposed or off-center planes visible in the test.
+        for big in [false, true] {
+            var image = nifti([3, 4, 5, 8], bigEndian: big)
+            func put(_ offset: Int, _ value: UInt32, _ count: Int) {
+                let field = bytes(value, count)
+                image.replaceSubrange(offset..<offset + count, with: big ? Data(field.reversed()) : field)
+            }
+            put(70, 4, 2); put(72, 16, 2)
+            put(80, Float(2).bitPattern, 4); put(84, Float(3).bitPattern, 4); put(88, Float(4).bitPattern, 4)
+            put(108, Float(352).bitPattern, 4); put(112, Float(-2).bitPattern, 4)
+            for voxel in 0..<60 {
+                let field = bytes(UInt32(voxel), 2)
+                image.append(big ? Data(field.reversed()) : field)
+            }
+            let path = root.appendingPathComponent(big ? "preview.nii" : "preview.nii.gz")
+            if big { try image.write(to: path) }
+            else {
+                let file = gzopen(path.path, "wb")!
+                _ = image.withUnsafeBytes { gzwrite(file, $0.baseAddress, UInt32($0.count)) }
+                gzclose(file)
+            }
+            let slices = try NativeScanPreview.slices(at: path)
+            try check(slices.map(\.width) == [4,3,3] && slices.map(\.height) == [5,5,4] &&
+                      slices[0].aspect == 0.6, "Native XYZ center planes retain physical aspect for both encodings")
+            // (1,2,2) appears in all three planes. Negative scaling reverses the stored intensity order.
+            try check(slices[0].pixels[10] == slices[1].pixels[7] && slices[1].pixels[7] == slices[2].pixels[4] &&
+                      slices[2].pixels[0] > slices[2].pixels[1], "All three planes meet at the same scaled voxel")
+            try image.prefix(355).write(to: path)
+            try fails("Truncated preview data must be reported") { _ = try NativeScanPreview.slices(at: path) }
+        }
+        let stem = "1.2.3_4.5.6_image"
+        let diffusion = fixtures.appendingPathComponent(stem + ".nii")
+        let header = nifti([8, 8, 2, 37], bigEndian: true)
+        try header.write(to: diffusion)
+        let json = #"{"Modality":"MR","SeriesNumber":1,"SeriesDescription":"DTI","EchoTime":0.0305,"ImageType":["ORIGINAL","PRIMARY"]}"#
+        try Data(json.utf8).write(to: fixtures.appendingPathComponent(stem + ".json"))
+        for ext in [".bval", ".bvec"] {
+            try Data(ext.utf8).write(to: fixtures.appendingPathComponent(stem + ext))
+        }
+        // Split output from the same series, and a second study with the same series number.
+        for other in [stem + "_e2", "1.2.4_4.5.7_image"] {
+            let image = fixtures.appendingPathComponent(other + ".nii.gz")
+            let gz = gzopen(image.path, "wb")!
+            let data = nifti([2, 2, 2], bigEndian: false)
+            _ = data.withUnsafeBytes { gzwrite(gz, $0.baseAddress, UInt32($0.count)) }
+            gzclose(gz)
+            try Data(json.utf8).write(to: fixtures.appendingPathComponent(other + ".json"))
+        }
+        let archive = root.appendingPathComponent("bulk.zip")
+        try zip("input.dcm", contents: fixture()).write(to: archive)
+        let fake = root.appendingPathComponent("bulk-converter")
+        let inputArgument = root.appendingPathComponent("converter-input-path")
+        let script = """
+        #!/bin/sh
+        while [ "$1" != "-o" ]; do shift; done
+        echo "$3" > '\(inputArgument.path)'
+        echo 'Found 3 DICOM file(s)'
+        echo 'Progress: 0.5'
+        echo "Convert 2 DICOM as $2/not-yet-written (8x8x2x37)"
+        cp '\(fixtures.path)'/* "$2/"
+        echo "Convert 1 DICOM as $2/\(stem) (8x8x2x37)"
+        printf '<filter-progress>1</filter-progress>'
+        """
+        try script.write(to: fake, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        let request = try Engine.request("index", values: ["paths": [archive.path], "outputDirectory": output.path,
+            "cacheDirectory": root.appendingPathComponent("bulk-cache").path, "dcm2niixPath": fake.path])
+        let dicoms = root.appendingPathComponent("original scans")
+        let nested = dicoms.appendingPathComponent("series")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        let scan = nested.appendingPathComponent("slice.dcm")
+        try fixture().write(to: scan)
+        func converterInput(for paths: [String]) throws -> URL {
+            _ = try NativeImport.index(paths: paths, cache: root.appendingPathComponent(UUID().uuidString).path,
+                                       output: output.path, executable: fake.path, progress: NativeProgress { _ in })
+            let path = try String(contentsOf: inputArgument, encoding: .utf8).trimmingCharacters(in: .newlines)
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        }
+        let direct = try converterInput(for: [dicoms.path])
+        try check(direct == dicoms.resolvingSymlinksInPath(), "A single folder is passed to the converter in place")
+        let deep = dicoms.appendingPathComponent("1/2/3/4/5/6/7/8/9/10")
+        try fm.createDirectory(at: deep, withIntermediateDirectories: true)
+        try fixture().write(to: deep.appendingPathComponent("deep.dcm"))
+        let staged = try converterInput(for: [dicoms.path])
+        try check(staged != direct && !fm.fileExists(atPath: staged.path), "Deeper inputs use a temporary selection and release it")
+        var importUpdates: [JobProgress] = []
+        var workspace = try Engine.run(request) { importUpdates.append($0) }.workspace!
+        try check(importUpdates.contains { $0.detail == "Found 3 DICOM files · Identifying series…" } &&
+                  importUpdates.contains { $0.detail == "Writing NIfTI · 2 DICOM files · 8 × 8 × 2 × 37" && $0.converterFraction == 0.5 },
+                  "Converter discovery and dimensions provide meaningful status before a sidecar is readable")
+        try check(importUpdates.contains { $0.detail == "Writing series 1 · DTI · 1 DICOM file" && $0.converterFraction == 1 },
+                  "Percentage updates retain the latest series detail, including the final unterminated progress line")
+        try check(workspace.studies.count == 2 && workspace.series.map(\.volumeCount) == [37, 1, 1], "Default import preserves split outputs and groups studies independently")
+        try check(workspace.series[0].headers["ImageType"] == "ORIGINAL\\PRIMARY" && workspace.series[0].headers["EchoTime"] == "30.5", "Converted rule fields retain DICOM units and multivalue spelling")
+        for index in workspace.series.indices where workspace.series[index].id != stem { workspace.series[index].decision = "exclude" }
+        var config = ProtocolConfiguration()
+        config.rules = [MappingRule(conditions: [MatchCondition(value: "DTI")], output: BIDSAssignment(datatype: "dwi", suffix: "dwi"), minimumVolumes: 38)]
+        try check(NativeRules.assess(workspace, config)[0].status == "Needs review", "NIfTI time dimension enforces the rule minimum")
+        config.rules[0].minimumVolumes = 37
+        workspace.bidsVersion = "1.10.0"
+        let result = try NativeConversion.convert(workspace: workspace, config: config, progress: NativeProgress { _ in })
+        let record = result.assessments!.first!
+        try check(result.files == [record.preview] && record.preview.hasSuffix(".nii"), "Only the included cached image is published, without a converter")
+        let description = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: output.appendingPathComponent("dataset_description.json")))
+        try check(description["BIDSVersion"] == "1.10.0", "Export declares the selected schema version")
+        var mismatched = workspace
+        mismatched.bidsVersion = "1.11.2"
+        try fails("Refuse to mix schema versions in an existing dataset") {
+            _ = try NativeConversion.preflight(mismatched, config, NativeRules.assess(mismatched, config))
+        }
+        let epi = BIDSAssignment(datatype: "fmap", suffix: "epi", entities: ["dir": "PA", "rec": "test"])
+        try check(NativeRules.problems(epi, schema: workspace.filenameSchema).contains { $0.target == "rec" } &&
+                  NativeRules.problems(epi, schema: mismatched.filenameSchema).isEmpty, "Filename checks use the selected version’s EPI entity table")
+        let saved = try Data(contentsOf: output.appendingPathComponent(record.preview))
+        try check(saved == header, "Published image is the reviewed NIfTI")
+        for ext in [".bval", ".bvec"] {
+            let gradient = try Data(contentsOf: output.appendingPathComponent(record.previewStem + ext))
+            try check(gradient == Data(ext.utf8), "Matching gradient is retained")
+        }
+        let savedMeta = try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: output.appendingPathComponent(record.previewStem + ".json")))
+        try check(savedMeta["EchoTime"] == .number(0.0305), "Published sidecar preserves seconds")
+        let invalid = root.appendingPathComponent("invalid.nii")
+        for data in [header.prefix(20), nifti([1, 1, 1, 0], bigEndian: true)] {
+            try data.write(to: invalid)
+            try fails("Invalid NIfTI must fail import") { _ = try NativeNIfTIHeader.volumeCount(at: invalid) }
+        }
+    }
+
+    static func reviewEchoFamilies(_ root: URL) throws {
+        let fm = FileManager.default
+        var workspace = testWorkspace()
+        workspace.series = (1...2).map { echo in
+            var row = testSeries(1, "rest BOLD")
+            row.sourceSeriesID = row.id
+            row.id += "-echo-\(echo)"
+            row.headers["EchoNumbers"] = String(echo)
+            row.multiEchoIndex = echo
+            return row
+        }
+        var rows = workspace.series
+        rows[1].decision = "exclude"
+        for original in workspace.series {
+            var copy = original
+            copy.id += "-repeat"
+            copy.sourceSeriesID = "repeat"
+            copy.number = "2"
+            rows.append(copy)
+        }
+        workspace.series = rows
+        let defaultPlan = NativeRules.assess(workspace, ProtocolConfiguration())
+        try check(defaultPlan.map(\.status) == ["Included", "Excluded", "Included", "Included"], "Complete default assignments respect exclusions")
+        try check(defaultPlan[0].preview.contains("run-01_echo-1") && defaultPlan[3].preview.contains("run-02_echo-2"), "A missing echo cannot shift another acquisition's run number")
+
+        let rule = MappingRule(conditions: [MatchCondition(value: "rest BOLD")],
+                               output: BIDSAssignment(datatype: "func", suffix: "bold", entities: ["echo": "*", "task": "*", "rec": "*"]))
+        let configured = NativeRules.assess(workspace, ProtocolConfiguration(rules: [rule]))
+        try check(configured.allSatisfy { $0.ruleID == rule.id && !$0.preview.contains("*") && $0.output?.entities["rec"] == nil },
+                  "One wildcard rule covers the family and omits absent optional entities")
+        var sources = Array(rows.prefix(2))
+        for i in sources.indices {
+            sources[i].id += "-blip"
+            sources[i].sourceSeriesID = "reverse"
+            sources[i].name = "rest BOLD rev blip"
+            sources[i].headers["SeriesDescription"] = sources[i].name
+            sources[i].headers["PhaseEncodingDirection"] = "j-"
+            sources[i].decision = "rule"
+            sources[i].suggestion = NativeRules.guess(sources[i])
+        }
+        for i in workspace.series.indices { workspace.series[i].headers["PhaseEncodingDirection"] = "j" }
+        workspace.series += sources
+        let records = NativeRules.assess(workspace, ProtocolConfiguration())
+        let schema = workspace.filenameSchema!
+        let reason = schema.reasons(record: records[0], series: workspace.series[0], rule: nil)
+        try check(reason.map(\.token).contains("echo-1") && reason.map(\.token).contains("Omitted part-mag"),
+                  "Filename explanation covers the actual echo and omitted magnitude label")
+        let blipReasons = schema.reasons(record: records.last!, series: workspace.series.last!, rule: nil)
+        try check(blipReasons.contains { $0.token == "acq-echo2" && $0.detail.contains("echo 2") },
+                  "Filename explanation follows the emitted EPI acquisition label")
+        let wildcardExport = try NativeDcm2BidsExport.make(ProtocolConfiguration(rules: [rule]), workspace: workspace)
+        try check(wildcardExport.descriptions.count == 2 && wildcardExport.descriptions.allSatisfy {
+            guard case .number(let echo) = $0.criteria["EchoNumber"] else { return false }
+            return $0.custom_entities == ["task-rest", "echo-" + String(Int(echo))]
+        }, "A wildcard rule exports separate reusable echo descriptions without per-import run numbers")
+        let blipRule = MappingRule(conditions: [MatchCondition(value: "rest BOLD rev blip")],
+                                   output: BIDSAssignment(datatype: "fmap", suffix: "epi", entities: ["echo": "*", "dir": "*"]))
+        let protocolWithBlips = ProtocolConfiguration(rules: [rule, blipRule])
+        var linkedWorkspace = workspace
+        linkedWorkspace.series[1].decision = "rule"
+        let blipExport = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: linkedWorkspace)
+        let targetDescriptions = blipExport.descriptions.filter { $0.datatype == "func" }
+        let blipDescriptions = blipExport.descriptions.filter { $0.datatype == "fmap" }
+        var renamed = linkedWorkspace
+        for i in renamed.series.indices where renamed.series[i].sourceSeriesID == "reverse" {
+            renamed.series[i].filenameLabels = ["dir": "blip"]
+        }
+        let renamedPlan = NativeRules.assess(renamed, protocolWithBlips)
+        let renamedBlips = renamedPlan.suffix(2)
+        try check(renamedBlips.allSatisfy { $0.preview.contains("_dir-blip_epi.") && $0.ruleID == blipRule.id } &&
+                  Set(renamedBlips.compactMap { $0.output?.entities["echo"] }) == ["1", "2"],
+                  "Editing the direction renames both fieldmaps and preserves their echo identities and matched rule")
+        let info = schema.reasons(record: renamedPlan.last!, series: renamed.series.last!, rule: blipRule)
+        try check(info.contains { $0.token == "dir-blip" && $0.detail.contains("Review") && $0.detail.contains("j-") },
+                  "Filename info explains the edited label and the acquired direction")
+        let renamedExport = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: renamed)
+        try check(renamedExport.descriptions.map(\.custom_entities) == blipExport.descriptions.map(\.custom_entities),
+                  "One-time filename edits do not alter exported reusable rules")
+        let byEcho = Dictionary(uniqueKeysWithValues: targetDescriptions.map { ($0.echo!, $0) })
+        try check(byEcho.count == 2 && blipDescriptions.count == 2 &&
+                  blipDescriptions.allSatisfy { source in
+                      guard let echo = source.echo, let target = byEcho[echo], let id = target.id else { return false }
+                      return source.sidecar_changes["IntendedFor"] == .array([.string(id)]) &&
+                          source.sidecar_changes["B0FieldIdentifier"] == target.sidecar_changes["B0FieldSource"]
+                  } && blipDescriptions[0].sidecar_changes["B0FieldIdentifier"] != blipDescriptions[1].sidecar_changes["B0FieldIdentifier"],
+                  "Automatic reverse echoes carry distinct estimates and reference only matching targets")
+        linkedWorkspace.dismissedAutomaticAssociationIDs = ["auto/reverse/echo-2"]
+        let dismissed = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: linkedWorkspace)
+        try check(dismissed.descriptions.filter { $0.echo == "2" }.allSatisfy { $0.id == nil && $0.sidecar_changes["IntendedFor"] == nil } &&
+                  dismissed.descriptions.contains { $0.echo == "1" && $0.sidecar_changes["IntendedFor"] != nil },
+                  "Dismissing one automatic echo preserves the other pairs")
+        linkedWorkspace.dismissedAutomaticAssociationIDs = nil
+        linkedWorkspace.autoAssociateBlips = false
+        let disabled = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: linkedWorkspace)
+        try check(disabled.descriptions.allSatisfy { $0.sidecar_changes["B0FieldSource"] == nil && $0.sidecar_changes["B0FieldIdentifier"] == nil },
+                  "Turning off automatic blips omits their B0 metadata")
+        try fails("Indistinguishable linked and unlinked repeats cannot receive a common target description") {
+            _ = try NativeDcm2BidsExport.make(protocolWithBlips, workspace: workspace)
+        }
+        let perEcho = try NativeConversion.resolvedAssociations(workspace, ProtocolConfiguration(), records)
+        try check(perEcho.count == 2 && perEcho.map { $0.targetIDs.count }.sorted() == [1, 2], "Per-echo estimates handle repeated runs with a missing echo")
+        let groups = try NativeConversion.resolvedAssociations(workspace, ProtocolConfiguration(matchBlipEchoes: false), records)
+        try check(groups.count == 1 && groups[0].sourceIDs.count == 2 && groups[0].targetIDs.count == 3, "Auto-associate one reverse family with all eligible target echoes")
+        try check(records.prefix(4).allSatisfy { !$0.preview.contains("_dir-") && !$0.preview.contains("_part-") } &&
+                  records.suffix(2).allSatisfy { $0.preview.contains("_dir-jneg_epi.") && !$0.preview.contains("_part-") },
+                  "Magnitude BOLD omits direction and component while EPI fieldmaps retain direction")
+
+        var variants = workspace
+        variants.series = [rows[0], rows[2]]
+        for i in variants.series.indices {
+            variants.series[i].multiEchoIndex = nil
+            variants.series[i].headers["PhaseEncodingDirection"] = i == 0 ? "j" : "j-"
+        }
+        let directional = NativeRules.assess(variants, ProtocolConfiguration())
+        try check(directional[0].preview.contains("_dir-j_bold.") && directional[1].preview.contains("_dir-jneg_bold."),
+                  "Opposite directions distinguish otherwise identical BOLD acquisitions")
+        variants.series[1].headers["PhaseEncodingDirection"] = "j"
+        variants.series[1].headers["ComplexImageComponent"] = "PHASE"
+        let paired = NativeRules.assess(variants, ProtocolConfiguration())
+        try check(paired[0].preview.contains("_part-mag_bold.") && paired[1].preview.contains("_part-phase_bold.") &&
+                  paired.allSatisfy { !$0.preview.contains("_dir-") }, "Both members of a complex pair are labeled")
+        variants.series[1].decision = "exclude"
+        try check(NativeRules.assess(variants, ProtocolConfiguration())[0].preview.hasSuffix("_task-rest_bold.nii.gz"),
+                  "An excluded phase image does not lengthen the included magnitude name")
+        variants.series[0].override = BIDSAssignment(datatype: "func", suffix: "bold",
+                                                      entities: ["task": "rest", "acq": "fast", "part": "*", "dir": "AP"])
+        try check(NativeRules.assess(variants, ProtocolConfiguration())[0].preview.contains("_acq-fast_dir-AP_part-mag_bold."),
+                  "An explicit label or wildcard requests the entity even on a single scan")
+        let dir = root.appendingPathComponent("echo-output")
+        workspace.outputDirectory = dir.path
+        let previous = records.last!.preview.replacingOccurrences(of: "acq-echo2", with: "acq-echo8").replacingOccurrences(of: "_epi.", with: "_run-01_epi.")
+        let occupied = dir.appendingPathComponent(previous)
+        try fm.createDirectory(at: occupied.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: occupied)
+        let later = NativeRules.assess(workspace, ProtocolConfiguration())
+        try check(later.suffix(2).allSatisfy { $0.preview.contains("_run-02_") && !$0.preview.contains("_echo-") }, "Existing fieldmap echoes reserve the run for the whole blip family")
+        var secondSource = sources[0]
+        secondSource.id += "-ambiguous"
+        secondSource.sourceSeriesID = "another-reverse"
+        workspace.series.append(secondSource)
+        let ambiguous = NativeRules.assess(workspace, ProtocolConfiguration())
+        let unresolved = try NativeConversion.resolvedAssociations(workspace, ProtocolConfiguration(), ambiguous)
+        try check(unresolved.count == 1 && unresolved[0].sourceIDs == [sources[1].id],
+                  "Ambiguity in echo one leaves only the unambiguous echo two association")
+        let shared = try NativeConversion.resolvedAssociations(workspace, ProtocolConfiguration(matchBlipEchoes: false), ambiguous)
+        try check(shared.isEmpty, "Two eligible reverse acquisitions require manual association for a shared estimate")
     }
 
     static func converterDiscovery(_ root: URL) throws {

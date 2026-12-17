@@ -42,10 +42,6 @@
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
-        "HEADER_SEARCH_PATHS": [
-          "$(SRCROOT)/.build/dependencies/libarchive-3.8.4/libarchive",
-          "$(SRCROOT)/.build/dependencies/archive-build",
-        ],
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",
@@ -62,10 +58,7 @@
         "MARKETING_VERSION": "1.0",
         "OTHER_LDFLAGS": [
           "$(inherited)",
-          "$(SRCROOT)/.build/dependencies/archive-build/libarchive/libarchive.a",
-          "-lc++",
           "-lz",
-          "-liconv",
         ],
         "PRODUCT_BUNDLE_IDENTIFIER": "org.bidswiz.desktop",
         "PRODUCT_NAME": "$(TARGET_NAME)",

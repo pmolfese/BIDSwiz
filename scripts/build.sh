@@ -8,7 +8,7 @@
 
 set -euo pipefail
 cd "${0:A:h:h}"
-./scripts/prepare-native.sh
+mkdir -p .build/module-cache
 APP="$PWD/.build/BIDSwiz.app"
 mkdir -p "$APP/Contents/MacOS"
 ./scripts/generate-icon.sh
@@ -17,7 +17,7 @@ mkdir -p "$APP/Contents/MacOS"
 rm -rf "$APP/Contents/Resources"
 mkdir -p "$APP/Contents/Resources"
 cp .build/BIDSwiz.icns "$APP/Contents/Resources/BIDSwiz.icns"
-cp -R BIDSwiz/Resources/Licenses "$APP/Contents/Resources/"
+cp BIDSwiz/Resources/heudiconv.py.template BIDSwiz/Resources/bids-mri-*.json "$APP/Contents/Resources/"
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,6 +35,6 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" -parse-as-library -O -import-objc-header BIDSwiz/Native/BIDSwiz-Bridging-Header.h BIDSwiz/*.swift .build/ArchiveBridge.o .build/dependencies/archive-build/libarchive/libarchive.a -lc++ -lz -liconv -o "$APP/Contents/MacOS/BIDSwiz"
+xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" -parse-as-library -O -import-objc-header BIDSwiz/Native/BIDSwiz-Bridging-Header.h BIDSwiz/*.swift -lz -o "$APP/Contents/MacOS/BIDSwiz"
 codesign --force --sign - "$APP"
 print -r -- "Built $APP"

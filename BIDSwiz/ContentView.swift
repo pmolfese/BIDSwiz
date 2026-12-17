@@ -10,9 +10,14 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @StateObject private var store = AppStore()
+    @StateObject private var store: AppStore
+
+    init(store: AppStore? = nil) {
+        _store = StateObject(wrappedValue: store ?? AppStore())
+    }
+    @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
     @State private var dropTargeted = false
-    private let pages = [("Import", "square.and.arrow.down"), ("Review series", "list.bullet.rectangle"), ("Associations", "link"), ("Output", "folder")]
+    private let pages = ["Import", "Review series", "Associations", "Output"]
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 16) {
@@ -31,38 +36,78 @@ struct ContentView: View {
                 Button { store.showSettings = true } label: { Image(systemName: "gearshape") }.help("Protocol configuration settings")
             }.padding(18).background(.bar)
             Divider()
-            HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(pages, id: \.0) { title, symbol in
-                        Button { store.page = title } label: {
-                            Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).padding(9)
-                                .background(store.page == title ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                        }.buttonStyle(.plain)
+            HStack(spacing: 10) {
+                ForEach(pages.indices, id: \.self) { index in
+                    let current = pages[index] == store.page
+                    if index > 0 {
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
                     }
-                    Spacer()
-                    Text("LOCAL PROCESSING").font(.caption2.bold()).foregroundStyle(.secondary)
-                    Text("Original DICOM files are unchanged.").font(.caption).foregroundStyle(.secondary)
-                    Text("Development build · 0.2").font(.caption2).foregroundStyle(.tertiary).padding(.top, 6)
-                }.padding(12).frame(width: 170).background(.quaternary.opacity(0.35))
-                Divider()
-                Group {
-                    switch store.page {
-                    case "Review series": ReviewView(store: store)
-                    case "Associations": AssociationsView(store: store)
-                    case "Output": OutputView(store: store)
-                    default: ImportView(store: store)
+                    Button { store.page = pages[index] } label: {
+                        HStack {
+                            Text(String(index + 1)).font(.caption.bold()).monospacedDigit()
+                                .frame(width: 21, height: 21)
+                                .background(current ? Color.accentColor : Color.secondary.opacity(0.12), in: Circle())
+                                .foregroundStyle(current ? Color.white : Color.secondary)
+                            Text(pages[index]).fontWeight(current ? .semibold : .regular)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        .background(current ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                        .help("\(pages[index]) (⌘\(index + 1))")
+                        .accessibilityLabel("Step \(index + 1) of \(pages.count), \(pages[index])")
+                        .accessibilityAddTraits(current ? .isSelected : [])
+                }
+                if let index = pages.firstIndex(of: store.page) {
+                    Divider().frame(height: 22)
+                    HStack(spacing: 6) {
+                        Button("Back") { store.page = pages[index - 1] }
+                            .disabled(index == 0)
+                            .help(index > 0 ? "Back to " + pages[index - 1] : "First step")
+                        Button("Next") { store.page = pages[index + 1] }
+                            .disabled(index == pages.count - 1 || (index == 0 && store.workspace.series.isEmpty))
+                            .help(index + 1 < pages.count ? "Next step: " + pages[index + 1] : "Last step")
+                    }.buttonStyle(.bordered)
+                }
+            }.padding(.horizontal, 18).padding(.vertical, 7)
+            Divider()
+            ZStack {
+                // The native split view and table own scroll, selection, and editor state.
+                // Keep them alive for this import while another step is visible.
+                if !store.workspace.series.isEmpty {
+                    let reviewing = store.page == "Review series"
+                    ReviewView(store: store)
+                        .id(store.importDirectory)
+                        .opacity(reviewing ? 1 : 0)
+                        .disabled(!reviewing)
+                        .allowsHitTesting(reviewing)
+                        .accessibilityHidden(!reviewing)
+                }
+                switch store.page {
+                case "Review series":
+                    if store.workspace.series.isEmpty {
+                        ContentUnavailableView("No series to review", systemImage: "tray",
+                                               description: Text("Choose DICOM files or folders on the Import page."))
                     }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+                case "Associations": AssociationsView(store: store)
+                case "Output": OutputView(store: store)
+                default: ImportView(store: store)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack {
                 if store.busy { JobProgressView(progress: store.progress, fallback: store.activity) }
                 else { Text("\(store.includedCount) included  ·  \(store.excludedCount) excluded  ·  \(store.reviewCount) need review").foregroundStyle(.secondary) }
                 Spacer()
-                if store.page != "Output" { Button("Review output", systemImage: "arrow.right") { store.page = "Output" }.disabled(store.workspace.series.isEmpty) }
-                Button("Convert To BIDS", systemImage: "play.fill") { store.convert() }.buttonStyle(.borderedProminent).disabled(!store.canConvert)
+                if store.page == pages.last {
+                    Button("Finalize BIDS export", systemImage: "play.fill") { store.convert() }
+                        .buttonStyle(.borderedProminent).disabled(!store.canConvert)
+                }
             }.padding(12).background(.bar)
         }.frame(minWidth: 1120, minHeight: 720).disabled(store.busy)
+        .onChange(of: bidsVersion, initial: true) { _, _ in syncSchema() }
+        .onChange(of: store.busy) { _, busy in if !busy { syncSchema() } }
         .overlay { if dropTargeted { RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor, lineWidth: 4).padding(5).allowsHitTesting(false) } }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             guard !store.busy else { return false }
@@ -95,6 +140,12 @@ struct ContentView: View {
             Button("Done") { store.message = nil }
         } message: { Text(store.message ?? "") }
     }
+    private func syncSchema() {
+        guard !store.busy, store.workspace.targetBIDSVersion != bidsVersion else { return }
+        store.workspace.bidsVersion = bidsVersion
+        if !store.workspace.series.isEmpty { store.refresh() }
+    }
+
 }
 
 final class DropCollector: @unchecked Sendable {
@@ -110,26 +161,19 @@ struct ImportView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 Text("Start with your DICOM scans").font(.largeTitle.bold())
-                Text("Choose a saved protocol above, or create rules as you review. Import reads headers before any conversion takes place.").foregroundStyle(.secondary)
+                Text("dcm2niix converts the selection for review. Volume counts come from each NIfTI header.").foregroundStyle(.secondary)
                 VStack(spacing: 18) {
                     Image(systemName: "tray.and.arrow.down").font(.system(size: 48)).foregroundStyle(Color.accentColor)
                     Text("Drop DICOM folders or archives here").font(.title2.weight(.medium))
-                    Text("Folders of folders · .zip · .tgz · .tar.gz").foregroundStyle(.secondary)
+                    Text("Folders of folders · .zip · .tar · .tgz · .tar.gz").foregroundStyle(.secondary)
                     Button("Choose files or folders…") { store.chooseInputs() }.buttonStyle(.borderedProminent)
                 }.frame(maxWidth: .infinity).padding(55).background(Color.accentColor.opacity(0.04), in: RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor.opacity(0.4), style: StrokeStyle(lineWidth: 1.5, dash: [6])))
-                HStack(alignment: .top, spacing: 30) {
-                    feature("1", "Review each series", "Map headers to BIDS names. Include or exclude individual acquisitions.")
-                    feature("2", "Connect related scans", "Associate B0 correction sources, including reverse phase-encoded scans, with their targets.")
-                    feature("3", "Convert when ready", "Confirm study labels and output. Only included scans reach dcm2niix.")
-                }
                 if !store.workspace.notices.isEmpty { GroupBox("Last import") { Text(store.workspace.notices.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) } }
             }.padding(35)
         }
     }
-    func feature(_ number: String, _ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) { Text(number).font(.headline).foregroundStyle(Color.accentColor); Text(title).font(.headline); Text(detail).font(.callout).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading)
-    }
+
 }
 
 struct ReviewView: View {
@@ -139,7 +183,10 @@ struct ReviewView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) { Text("Review series").font(.title2.bold()); Text("\(store.workspace.series.count) series · \(store.workspace.studies.count) studies").foregroundStyle(.secondary) }
-                    Spacer(); Button("Replace import…") { store.chooseInputs() }
+                    Spacer()
+                    Button("Exclude") { store.setSelectionDecision("exclude") }.disabled(store.selectedSeriesIDs.isEmpty)
+                        .help("Exclude the selected acquisitions (Delete)")
+                    Button("Replace import…") { store.chooseInputs() }
                 }.padding(20)
                 if !store.workspace.notices.isEmpty {
                     DisclosureGroup("Import report") {
@@ -148,28 +195,48 @@ struct ReviewView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.padding(.horizontal, 20).padding(.bottom, 10)
                 }
-                Table(store.workspace.series, selection: $store.selectedSeriesID) {
+                Table(store.workspace.series, selection: $store.selectedSeriesIDs) {
                     TableColumn("Series") { series in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("\(series.number)  \(series.name)").fontWeight(.medium).lineLimit(2)
+                            HStack(spacing: 5) {
+                                if store.previewIDs.contains(series.id) {
+                                    Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.blue)
+                                        .accessibilityLabel("Matches draft rule")
+                                }
+                                Text("\(series.number)  \(series.name)").fontWeight(.medium).lineLimit(2)
+                            }
                             if let assessment = store.assessments.first(where: { $0.id == series.id }), let output = assessment.output {
                                 Text(output.datatype + "/" + output.suffix + (output.entities["run"].map { " · run-" + $0 } ?? "")).font(.caption).foregroundStyle(.secondary)
                             } else if let suggestion = series.suggestion {
                                 Text("Suggested: " + suggestion.summary).font(.caption).foregroundStyle(Color.accentColor).lineLimit(2)
                             } else { Text(series.headers["ProtocolName"] ?? "No ProtocolName").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                        }.padding(.vertical, 5)
+                        }.padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(store.previewIDs.contains(series.id) ? Color.blue.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
                     }.width(min: 160, ideal: 230)
-                    TableColumn("Files") { series in Text("\(series.files.count)").monospacedDigit() }.width(45)
-                    TableColumn("Volumes") { series in Text(series.volumeCount.map { "~\($0)" } ?? "Unknown").foregroundStyle(.secondary) }.width(70)
+                    TableColumn("View") { series in
+                        ScanPreviewButton(series: series)
+                    }.width(35)
+                    TableColumn("Volumes") { series in Text(series.volumeDisplay).foregroundStyle(.secondary) }.width(70)
                     TableColumn("Decision") { series in
                         let assessment = store.assessments.first { $0.id == series.id }
                         StatusBadge(status: assessment?.status ?? "Needs review", helpText: assessment?.reviewSteps?.first?.instruction)
                     }.width(105)
                 }
-                Text("Volume counts are header estimates, not proof of completeness.").font(.caption).foregroundStyle(.secondary).padding(14)
-            }.frame(minWidth: 490)
-            if let series = store.selectedSeries { SeriesInspector(store: store, series: series).id(series.id).frame(minWidth: 350, idealWidth: 390, maxWidth: 490) }
-            else { ContentUnavailableView("Select a series", systemImage: "sidebar.right", description: Text("Its decision and matched rule appear here.")).frame(minWidth: 350) }
+                .onDeleteCommand {
+                    if store.page == "Review series", !store.selectedSeriesIDs.isEmpty { store.setSelectionDecision("exclude") }
+                }
+                Text("Volume counts come from the converted NIfTI headers.").font(.caption).foregroundStyle(.secondary).padding(14)
+            }.frame(minWidth: 490, maxHeight: .infinity)
+            ZStack {
+                if let series = store.selectedSeries {
+                    SeriesInspector(store: store, series: series).id(series.id)
+                } else if store.selectedSeriesIDs.count > 1 {
+                    BulkFilenameInspector(store: store).id(store.selectedSeriesIDs)
+                } else {
+                    ContentUnavailableView("Select a series", systemImage: "sidebar.right",
+                                           description: Text("Its decision and matched rule appear here."))
+                }
+            }.frame(minWidth: 350, idealWidth: 390, maxWidth: 490, maxHeight: .infinity)
         }
     }
 }
@@ -189,27 +256,16 @@ struct JobProgressView: View {
     var fallback: String
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            let fraction = progress?.converterFraction ?? progress?.fraction
             HStack {
                 Text(progress?.stage ?? fallback).fontWeight(.medium)
                 Spacer()
-                if let fraction = progress?.fraction { Text("\(Int(fraction * 100))%").monospacedDigit().foregroundStyle(.secondary) }
+                if let fraction { Text("\(Int((fraction * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary) }
             }
-            if let fraction = progress?.fraction { ProgressView(value: fraction).progressViewStyle(.linear) }
+            if let fraction { ProgressView(value: fraction).progressViewStyle(.linear) }
             else { ProgressView().progressViewStyle(.linear) }
             if let progress {
                 Text(progress.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(progress.detail)
-                if progress.stage == "Converting with dcm2niix" {
-                    HStack {
-                        Text("Current series").font(.caption)
-                        if let fraction = progress.converterFraction {
-                            ProgressView(value: fraction).progressViewStyle(.linear)
-                            Text("\(Int(fraction * 100))%").font(.caption).monospacedDigit()
-                        } else {
-                            ProgressView().progressViewStyle(.linear)
-                            Text("Waiting for converter progress").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
             }
         }.frame(minWidth: 340, idealWidth: 510, maxWidth: 610)
     }

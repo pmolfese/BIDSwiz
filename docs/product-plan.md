@@ -95,7 +95,7 @@ Keep `.nii` or `.nii.gz` plus `.json`; preserve diffusion `.bval` and `.bvec` fi
 
 Use the existing SwiftUI starter for the native shell, document lifecycle, drag-and-drop, tables, inspectors, and progress. Keep the domain model independent of the UI: `ImportWorkspace`, `SeriesRecord`, `ProtocolConfiguration`, `MappingRule`, `ReviewDecision`, `AssociationRecipe`, and `ConversionPlan`.
 
-The implemented backend runs in-process in Swift. A focused Swift header reader adapted from dicom-rs reads selected MRI metadata and stops before pixel data; upstream MIT notices are retained. macOS zlib handles deflated datasets, and a small libarchive bridge handles imports. Swift fixtures and integration tests replace the retired Python backend and test suite. See the README for supported encodings and current limits; private CSA and Enhanced MR functional-group interpretation remain future work.
+The implemented Swift backend indexes the NIfTI images and JSON sidecars produced by dcm2niix at import. The Swift NIfTI reader supplies volume counts and previews. Archive extraction uses the macOS tar utility. See the README for current limits.
 
 dcm2niix remains the user's installed converter. Resolve PATH when launched from Terminal; for Finder launch, also support common installation locations and an explicit “Locate dcm2niix” preference. Show and verify the resolved path and version. Test this on a clean Mac early, including executable access and distribution/sandbox constraints. Prefer a notarized direct-download prototype while evaluating the final distribution model. [dcm2niix project](https://github.com/rordenlab/dcm2niix).
 

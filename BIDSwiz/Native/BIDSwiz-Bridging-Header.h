@@ -8,8 +8,7 @@
 #ifndef BIDSWIZ_BRIDGING_HEADER_H
 #define BIDSWIZ_BRIDGING_HEADER_H
 
-// The app's only native interfaces: archive extraction and system DEFLATE.
-#include "ArchiveBridge.h"
+#include <vis.h>
 #include <zlib.h>
 
 #endif

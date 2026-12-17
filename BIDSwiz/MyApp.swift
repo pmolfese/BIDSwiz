@@ -8,6 +8,8 @@
 import SwiftUI
 
 @main struct MyApp: App {
+    @NSApplicationDelegateAdaptor(QuitDelegate.self) private var quitDelegate
+
     var body: some Scene {
         WindowGroup {
             ContentView()

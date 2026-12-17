@@ -1,0 +1,239 @@
+"""BIDSwiz MRI protocol for HeuDiConv."""
+# __BIDSWIZ_COMMAND__
+# Supply one study per invocation. Omit -ss SESSION for a sessionless dataset.
+# Developed by P. Molfese, National Institutes of Health (NIH).
+# A work of the US Government (17 U.S.C. § 105). International copyrights may apply.
+from collections import defaultdict
+from fnmatch import fnmatchcase
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+from uuid import uuid4
+
+from pydicom import dcmread
+
+PLAN = json.loads(r'''__BIDSWIZ_PLAN__''')
+
+
+def infotodict(seqinfo):
+    # Keep converter splits together until all echo numbers and phase directions
+    # are available. HeuDiConv can also replay this table from its disk cache.
+    stage = ".heudiconv/bidswiz/{bids_subject_session_prefix}/" + uuid4().hex
+    key = (stage + f"-{len(seqinfo)}/{{item:06d}}/scan_image", ("nii.gz",), None)
+    return {key: [seq.series_id for seq in seqinfo]}
+
+
+def matches(value, pattern):
+    if isinstance(pattern, dict):
+        if "any" in pattern:
+            return any(matches(value, alternative) for alternative in pattern["any"])
+        low, high = pattern["btwe"]
+        return isinstance(value, (float, int)) and low <= value <= high
+    if isinstance(pattern, list):
+        return isinstance(value, list) and len(value) == len(pattern) and all(
+            matches(v, p) for v, p in zip(value, pattern))
+    if isinstance(pattern, str):
+        value = str(value)
+        if not PLAN["sensitive"]:
+            value, pattern = value.casefold(), pattern.casefold()
+        return fnmatchcase(value, pattern)
+    return value == pattern
+
+
+def select_images(stage):
+    rows = []
+    for marker in sorted(stage.glob("*/complete.json")):
+        study, series = json.loads(marker.read_text())
+        for image in sorted(marker.parent.glob("*.nii.gz")):
+            stem = str(image)[:-7]
+            meta = json.loads(Path(stem + ".json").read_text())
+            rules = [r for r in PLAN["rules"] if all(matches(meta.get(k, ""), v)
+                     for k, v in r["description"]["criteria"].items())]
+            if not rules:
+                continue
+            if len(rules) != 1:
+                raise ValueError(f"More than one include rule matches {image.name}")
+            rule = rules[0]
+            desc = rule["description"]
+            entities = dict(t.split("-", 1) for t in desc["custom_entities"])
+            metadata = dict(meta, **desc["sidecar_changes"])
+            for field in ("B0FieldIdentifier", "B0FieldSource", "IntendedFor"):
+                metadata.pop(field, None)
+            if rule.get("echo") and meta.get("EchoNumber") is not None and int(rule["echo"]) != meta["EchoNumber"]:
+                raise ValueError(f"Rule echo disagrees with the converted EchoNumber for {image.name}")
+            if rule.get("echo") and not metadata.get("EchoTime", 0) > 0:
+                raise ValueError(f"Missing echo time for {image.name}")
+            if desc["datatype"] == "func":
+                metadata["TaskName"] = entities["task"]
+            rows.append(dict(stem=stem, study=study, family=study + "/" + series,
+                             meta=metadata, scanner=meta, rule=rule["ruleID"], echo=rule.get("echo"),
+                             entities=entities, datatype=desc["datatype"], suffix=desc["suffix"]))
+    if not rows:
+        raise ValueError("No converted images matched the exported include rules")
+    return rows
+
+
+def assign_names(rows, prefix):
+    groups = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        base = row["entities"].copy()
+        base.pop("run", None)
+        if row["echo"]:
+            base.pop("echo", None)
+            if row["datatype"] in ("dwi", "fmap"):
+                base["acq"] = base["acq"][:-len(row["echo"])]
+        key = row["datatype"], row["suffix"], tuple(sorted(base.items())), bool(row["echo"])
+        groups[key][row["family"] if row["echo"] else row["stem"]].append(row)
+    for families in groups.values():
+        ordered = sorted(families.values(), key=lambda f: (int(f[0]["scanner"].get("SeriesNumber", 0)), f[0]["family"], f[0]["stem"]))
+        preferred = {int(r["entities"]["run"]) for family in ordered for r in family if "run" in r["entities"]}
+        used = set()
+        for family in ordered:
+            requested = {int(r["entities"]["run"]) for r in family if "run" in r["entities"]}
+            if len(requested) > 1:
+                raise ValueError("Conflicting run numbers within an echo family")
+            if len(ordered) > 1 or requested:
+                run = next(iter(requested), 1)
+                if run in used or (not requested and run in preferred):
+                    while run in used or run in preferred:
+                        run += 1
+                used.add(run)
+                for row in family:
+                    row["entities"]["run"] = f"{run:02d}"
+    for row in rows:
+        labels = [k + "-" + row["entities"][k] for k in PLAN["order"] if k in row["entities"]]
+        row["path"] = Path(*prefix.split("_"), row["datatype"], "_".join([prefix, *labels, row["suffix"]]))
+
+
+def link_group(key, sources, targets, session):
+    ident = "b0" + sha256(key.encode()).hexdigest()[:16]
+    if session:
+        ident += "_ses-" + session
+    paths = ["bids::" + str(r["path"]) + ".nii.gz" for r in targets]
+    def add(row, key, values):
+        items = row["meta"].setdefault(key, [])
+        items.extend(v for v in values if v not in items)
+    for source in sources:
+        add(source, "B0FieldIdentifier", [ident])
+        add(source, "IntendedFor", paths)
+    for target in targets:
+        add(target, "B0FieldSource", [ident])
+
+
+def protocol_key(row):
+    text = row["scanner"].get("SeriesDescription") or row["scanner"].get("ProtocolName", "")
+    ignore = {"rev", "reverse", "blip", "blips", "ap", "pa", "lr", "rl", "si", "is"}
+    return tuple(w for w in re.findall(r"[a-z0-9.]+", text.lower()) if w not in ignore)
+
+
+def opposite(source, target):
+    s, t = (r["scanner"].get("PhaseEncodingDirection") for r in (source, target))
+    if s and t:
+        return any({s, t} == {axis, axis + "-"} for axis in "ijk")
+    return re.search(r"\b(rev|reverse|blips?)\b", source["scanner"].get("SeriesDescription", "").replace("_", " "), re.I)
+
+
+def associate(rows, session):
+    reserved = set()
+    for recipe in PLAN["recipes"]:
+        targets = [r for r in rows if r["rule"] in recipe["targetRuleIDs"]]
+        if not targets:
+            continue
+        sources = []
+        for rule in recipe["sourceRuleIDs"]:
+            group = [r for r in rows if r["rule"] == rule]
+            if len({r["family"] for r in group}) != 1 or (len(group) > 1 and
+                    (any(not r["echo"] for r in group) or len({r["echo"] for r in group}) != len(group))):
+                raise ValueError("Missing or ambiguous source for recipe " + recipe["name"])
+            sources.extend(group)
+        link_group(recipe["id"] + "/" + targets[0]["study"], sources, targets, session)
+        reserved.update(r["stem"] for r in sources + targets)
+    if not PLAN["autoBlips"]:
+        return
+    def echo(row):
+        if PLAN["matchBlipEchoes"] and row["echo"] is not None:
+            return int(row["echo"])
+        return None
+
+    families = defaultdict(list)
+    for row in rows:
+        if row["stem"] not in reserved and (row["datatype"], row["suffix"]) == ("fmap", "epi"):
+            families[row["family"], echo(row)].append(row)
+    targets = defaultdict(list)
+    for row in rows:
+        if row["stem"] in reserved or row["suffix"] not in ("bold", "sbref", "dwi"):
+            continue
+        key = protocol_key(row)
+        candidates = [fid for fid, family in families.items() if key and fid[1] == echo(row) and
+                      all(protocol_key(s) == key and opposite(s, row) for s in family)]
+        if len(candidates) == 1:
+            targets[candidates[0]].append(row)
+    for fid, linked in targets.items():
+        family, number = fid
+        key = "auto/" + family + (f"/echo-{number}" if number is not None else "")
+        link_group(key, families[fid], linked, session)
+
+
+def publish(stage, root, rows):
+    # Hard links provide exclusive creation on the output volume. Roll back
+    # only links created by this invocation if any destination already exists.
+    files = []
+    dataset = root / "dataset_description.json"
+    if dataset.exists():
+        if json.loads(dataset.read_text()).get("BIDSVersion") != PLAN["version"]:
+            raise ValueError("Destination BIDS version differs from the exported protocol")
+    else:
+        desc = stage / dataset.name
+        desc.write_text(json.dumps(dict(Name=PLAN["name"], BIDSVersion=PLAN["version"], DatasetType="raw"), indent=2))
+        files.append((desc, dataset))
+    for row in rows:
+        metadata = Path(row["stem"] + ".final.json")
+        metadata.write_text(json.dumps(row["meta"], indent=2) + "\n")
+        dest = str(root / row["path"])
+        files.append((metadata, Path(dest + ".json")))
+        extensions = [".nii.gz"]
+        if (row["datatype"], row["suffix"]) == ("dwi", "dwi"):
+            extensions += [".bval", ".bvec"]
+        files.extend((Path(row["stem"] + ext), Path(dest + ext)) for ext in extensions)
+    created = []
+    try:
+        for source, dest in files:
+            if root not in dest.resolve().parents:
+                raise ValueError("Output resolves outside the dataset")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.link(source, dest)
+            created.append(dest)
+    except BaseException:
+        for dest in reversed(created):
+            dest.unlink()
+        raise
+
+
+def custom_callable(prefix, outtypes, dicom_files):
+    path = Path(prefix).resolve()
+    folder, stage = path.parent, path.parent.parent
+    marker = re.fullmatch(r"[0-9a-f]{32}-([1-9][0-9]*)", stage.name)
+    if (path.name != "scan_image" or not folder.name.isdecimal() or not marker
+            or stage.parents[1].name != "bidswiz" or stage.parents[2].name != ".heudiconv"):
+        raise ValueError("Expected the private staging path from the BIDSwiz conversion table")
+    label = stage.parent.name
+    if not re.fullmatch(r"sub-[a-zA-Z0-9]+(_ses-[a-zA-Z0-9]+)?", label):
+        raise ValueError("Use alphanumeric participant and session labels")
+    header = dcmread(dicom_files[0], specific_tags=["StudyInstanceUID", "SeriesInstanceUID"], stop_before_pixels=True)
+    # This private marker also works when infotodict was bypassed on a cache hit.
+    (folder / "complete.json").write_text(json.dumps([str(header.StudyInstanceUID), str(header.SeriesInstanceUID)]))
+    expected = int(marker.group(1))
+    if int(folder.name) != expected:
+        return
+    if len(list(stage.glob("*/complete.json"))) != expected:
+        raise ValueError("HeuDiConv has not finished all series in the conversion table")
+    rows = select_images(stage)
+    if len({r["study"] for r in rows}) != 1:
+        raise ValueError("Supply a single study per participant/session")
+    assign_names(rows, label)
+    associate(rows, label.partition("_ses-")[2])
+    publish(stage, stage.parents[3], rows)
+    shutil.rmtree(stage)

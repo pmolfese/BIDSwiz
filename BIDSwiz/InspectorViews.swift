@@ -7,103 +7,185 @@
 
 import SwiftUI
 
+struct BulkFilenameInspector: View {
+    @ObservedObject var store: AppStore
+    @State private var chosenField = ""
+    @State private var draft = ""
+
+    var body: some View {
+        let fields = store.selectedFilenameFields
+        let field = fields.contains(chosenField) ? chosenField : (fields.first ?? "")
+        let selected = store.assessments.filter { store.selectedSeriesIDs.contains($0.id) }
+        let values = Set(selected.map { $0.output?.entities[field] ?? "" })
+        let current = values.count == 1 ? (values.first ?? "") : "Mixed values"
+        let label = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = NativeRules.validFilenameLabel(label, for: field)
+        let apply = {
+            guard valid, !store.busy else { return }
+            store.setSelectedFilenameLabel(label, for: field)
+            draft = ""
+        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("\(store.selectedSeriesIDs.count) series selected").font(.title2.bold())
+                Text("Edit filename labels").font(.headline)
+                if fields.isEmpty {
+                    Text("Select scans with a shared BIDS filename field.").foregroundStyle(.secondary)
+                } else {
+                    Picker("Field", selection: Binding(get: { field }, set: { chosenField = $0; draft = "" })) {
+                        ForEach(fields, id: \.self) { Text($0).tag($0) }
+                    }
+                    LabeledContent("Current value", value: current.isEmpty ? "Unset" : current)
+                    TextField("New \(field) label", text: $draft).onSubmit(apply)
+                    if !label.isEmpty && !valid {
+                        Text(field == "part" ? "Choose mag, phase, real, or imag." : "Enter a label using letters and numbers only.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("Apply to \(selected.count) scans", action: apply).buttonStyle(.borderedProminent).disabled(!valid || store.busy)
+                    if store.workspace.series.contains(where: {
+                        store.selectedSeriesIDs.contains($0.id) && $0.filenameLabels?[field] != nil
+                    }) {
+                        Button("Restore inherited \(field) labels") { store.setSelectedFilenameLabel(nil, for: field); draft = "" }
+                    }
+                    Text("Changes apply to the selected scans in this import.").font(.caption).foregroundStyle(.secondary)
+                    let planned = selected.filter { !$0.preview.isEmpty }
+                    if !planned.isEmpty {
+                        DisclosureGroup("Preview filenames") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(planned) { record in
+                                    Text(URL(fileURLWithPath: record.preview).lastPathComponent)
+                                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                        }
+                    }
+                }
+                Divider()
+                Button("Restore default decisions") { store.setSelectionDecision("rule") }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+        }
+    }
+}
+
 struct SeriesInspector: View {
     @ObservedObject var store: AppStore
     var series: DICOMSeries
     @State private var overrideOpen = false
     @State private var overrideTarget = "next"
+    @State private var ruleTab = RuleEditor.Section.match
     @State private var ruleFocus: InspectorFocusRequest?
     @State private var evidenceExpanded = false
     @FocusState private var inspectorFocus: String?
     var assessment: SeriesAssessment? { store.assessments.first { $0.id == series.id } }
     var rule: MappingRule? { store.config.rules.first { $0.id == assessment?.ruleID } }
     var body: some View {
-        ScrollViewReader { proxy in
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) { Text("Series \(series.number)").font(.title2.bold()); Text(series.name).foregroundStyle(.secondary) }
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Series decision").font(.headline)
-                        Text("Only this acquisition in the current import.").font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Button { store.includeSeries(series.id) } label: { Label("Include", systemImage: series.decision == "include" ? "checkmark.circle.fill" : "checkmark.circle") }
-                            Button { store.updateSeries(series.id) { $0.decision = "exclude" } } label: { Label("Exclude", systemImage: series.decision == "exclude" ? "minus.circle.fill" : "minus.circle") }
-                            Spacer()
-                        }
-                        StatusBadge(status: assessment?.status ?? "Needs review")
-                        if series.decision == "include" {
-                            Text(assessment?.status == "Included" ? "Included. No more series settings are required here." : "Include selected. Complete the assignment below to finish this series.")
-                                .font(.caption).foregroundStyle(assessment?.status == "Included" ? Color.green : Color.orange)
-                        }
-                        if series.decision != "rule" { Button("Use rule recommendation") { store.updateSeries(series.id) { $0.decision = "rule" } }.font(.caption) }
-                        else { Text("Using rule recommendation").font(.caption).foregroundStyle(.secondary) }
-                        if series.decision == "exclude" {
-                            TextField("Exclusion reason (optional)", text: Binding(get: { series.reason }, set: { value in
-                                if let index = store.workspace.series.firstIndex(where: { $0.id == series.id }) { store.workspace.series[index].reason = value }
-                            }))
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Series \(series.number)").font(.headline)
+                    Spacer()
+                    StatusBadge(status: assessment?.status ?? "Needs review")
                 }
-                if let steps = assessment?.reviewSteps, !steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(steps) { step in
-                            ReviewStepCard(step: step) { navigate(step.target, proxy: proxy) }
+                Text(series.name).lineLimit(2).foregroundStyle(.secondary).help(series.name)
+                RuleSectionPicker(section: $ruleTab)
+            }.padding(12)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if ruleTab == .match {
+                            if series.decision != "rule" || assessment?.status == "Excluded" ||
+                                assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence", "role-mismatch"].contains($0.id) && $0.blocking }) == true {
+                                GroupBox {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text("Series decision").font(.headline)
+                                        if series.decision == "exclude" || assessment?.status == "Excluded" ||
+                                            assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence", "role-mismatch"].contains($0.id) && $0.blocking }) == true {
+                                            Button("Include this acquisition") { store.includeSeries(series.id) }
+                                        }
+                                        if series.decision != "rule" {
+                                            Button("Restore default decision") { store.updateSeries(series.id) { $0.decision = "rule" } }.font(.caption)
+                                        }
+                                        if series.decision == "exclude" {
+                                            TextField("Exclusion reason (optional)", text: Binding(get: { series.reason }, set: { value in
+                                                if let index = store.workspace.series.firstIndex(where: { $0.id == series.id }) { store.workspace.series[index].reason = value }
+                                            }))
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
+                                }
+                            }
+                            if let steps = assessment?.reviewSteps, !steps.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ForEach(steps) { step in
+                                        ReviewStepCard(step: step) { navigate(step.target, proxy: proxy) }
+                                    }
+                                }
+                            }
+                            if assessment?.reviewSteps?.contains(where: { $0.target == "rules" }) == true {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Repair matching rules").font(.headline)
+                                    Text("Edit their conditions so one enabled rule matches this series.").font(.caption).foregroundStyle(.secondary)
+                                    Button("Open Configuration Settings") { store.showSettings = true }
+                                        .focused($inspectorFocus, equals: "rules")
+                                }.padding(10).background(Color.orange.opacity(inspectorFocus == "rules" ? 0.15 : 0.05), in: RoundedRectangle(cornerRadius: 8)).id("rules")
+                            }
                         }
-                    }
-                }
-                if assessment?.reviewSteps?.contains(where: { $0.target == "rules" }) == true {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Repair matching rules").font(.headline)
-                        Text("Edit their conditions so one enabled rule matches this series.").font(.caption).foregroundStyle(.secondary)
-                        Button("Open Configuration Settings") { store.showSettings = true }
-                            .focused($inspectorFocus, equals: "rules")
-                    }.padding(10).background(Color.orange.opacity(inspectorFocus == "rules" ? 0.15 : 0.05), in: RoundedRectangle(cornerRadius: 8)).id("rules")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(rule == nil ? "Create a configuration rule" : "Matched configuration rule").font(.headline)
-                    if rule == nil, let suggestion = series.suggestion {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Label("Suggested: " + suggestion.summary, systemImage: "lightbulb").fontWeight(.medium)
-                            Text(suggestion.reason).font(.caption)
-                            ForEach(suggestion.notes, id: \.self) { Text($0).font(.caption) }
-                            Text("Review the proposed assignment below, then Apply rule to use it. Saving the configuration reuses the exact header match on future imports.").font(.caption).foregroundStyle(.secondary)
-                        }.padding(10).background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    Text("Edits affect matching scans and save with the protocol. Manual Include/Exclude decisions stay in place.").font(.caption).foregroundStyle(.secondary)
-                    RuleEditor(store: store, initial: rule ?? store.newRule(for: series), sourceSeries: series, focusRequest: ruleFocus, onFocus: { target in
-                        withAnimation { proxy.scrollTo("rule-" + target, anchor: .center) }
-                    }) { store.applyRule($0) }
-                        .id(rule.map { (try? JSONEncoder().encode($0).base64EncodedString()) ?? $0.id } ?? "new")
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack { Text("Series assignment").font(.headline); Spacer(); if series.override != nil { Text("Override").font(.caption).foregroundStyle(.orange) } }
-                    Text(assessment?.preview.isEmpty == false ? assessment!.preview : "Assign a rule and study labels to preview the filename.").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    if let run = assessment?.output?.entities["run"] {
-                        Text("Planned run-" + run + ". Repeated scans and existing output files are numbered automatically.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button("Override assignment for this series…") { overrideTarget = "next"; overrideOpen = true }.font(.caption)
-                    if series.override != nil { Button("Use rule assignment") { store.updateSeries(series.id) { $0.override = nil } }.font(.caption) }
-                }
-                DisclosureGroup("DICOM header evidence", isExpanded: $evidenceExpanded) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(series.files.count) files · \(series.frameCount) frames").fontWeight(.medium)
-                        Text(series.volumeEvidence).foregroundStyle(.secondary)
-                        ForEach(series.headers.keys.sorted(), id: \.self) { field in
-                            VStack(alignment: .leading, spacing: 2) { Text(field).fontWeight(.medium); Text(series.headers[field] ?? "").foregroundStyle(.secondary).textSelection(.enabled) }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(rule == nil ? "Create a configuration rule" : "Matched configuration rule").font(.headline)
+                            if rule == nil, let suggestion = series.suggestion {
+                                DisclosureGroup("Suggested: " + suggestion.summary) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(suggestion.reason)
+                                        ForEach(suggestion.notes, id: \.self) { Text($0) }
+                                    }.font(.caption)
+                                }
+                            }
+                            Text("Press Return in a rule field to apply the rule to matching scans.").font(.caption).foregroundStyle(.secondary)
+                            RuleEditor(store: store, section: $ruleTab, initial: rule ?? store.newRule(for: series), sourceSeries: series, focusRequest: ruleFocus, onFocus: { target in
+                                withAnimation { proxy.scrollTo("rule-" + target, anchor: .center) }
+                            }) { store.applyRule($0) }
+                                .id(rule.map { rule in
+                                let encoder = JSONEncoder()
+                                encoder.outputFormatting = .sortedKeys
+                                return (try? encoder.encode(rule).base64EncodedString()) ?? rule.id
+                            } ?? "new")
                         }
-                        Text("Study UID: \(series.studyID)").textSelection(.enabled)
-                    }.font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-                }.id("evidence")
-            }.padding(18)
-        }.background(.background)
-        .task(id: store.reviewNavigation?.id) {
-            guard let request = store.reviewNavigation, request.seriesID == series.id else { return }
-            await Task.yield()
-            navigate(request.target, proxy: proxy)
-        }
-        .sheet(isPresented: $overrideOpen) { OverrideView(store: store, series: series, initial: assessment?.output ?? BIDSAssignment(), focusTarget: overrideTarget) }
+                        if ruleTab == .naming {
+                            Divider()
+                            VStack(alignment: .leading, spacing: 9) {
+                                HStack { Text("Series assignment").font(.headline); Spacer(); if series.override != nil || series.filenameLabels != nil { Text("Override").font(.caption).foregroundStyle(.orange) } }
+                                Text(assessment?.preview.isEmpty == false ? assessment!.preview : "Assign a rule and study labels to preview the filename.").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                                if let run = assessment?.output?.entities["run"] {
+                                    Text("Planned run-" + run + ". Repeated scans and existing output files are numbered automatically.").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Button("Override assignment for this series…") { overrideTarget = "next"; overrideOpen = true }.font(.caption)
+                                if series.override != nil || series.filenameLabels != nil {
+                                    Button("Use rule assignment") { store.updateSeries(series.id) { $0.override = nil; $0.filenameLabels = nil } }.font(.caption)
+                                }
+                            }
+                        } else {
+                            DisclosureGroup("Converted image evidence", isExpanded: $evidenceExpanded) {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if let image = series.convertedImage {
+                                        Text(URL(fileURLWithPath: image).lastPathComponent).textSelection(.enabled)
+                                    }
+                                    Text(series.volumeEvidence).foregroundStyle(.secondary)
+                                    ForEach(series.headers.keys.sorted(), id: \.self) { field in
+                                        VStack(alignment: .leading, spacing: 2) { Text(field).fontWeight(.medium); Text(series.headers[field] ?? "").foregroundStyle(.secondary).textSelection(.enabled) }
+                                    }
+                                    Text("Study UID: \(series.studyID)").textSelection(.enabled)
+                                }.font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                            }.id("evidence")
+                        }
+                    }.padding(18)
+                }.background(.background)
+                .task(id: store.reviewNavigation?.id) {
+                    guard let request = store.reviewNavigation, request.seriesID == series.id else { return }
+                    await Task.yield()
+                    navigate(request.target, proxy: proxy)
+                }
+                    .sheet(isPresented: $overrideOpen) { OverrideView(store: store, series: series, initial: assessment?.output ?? BIDSAssignment(), focusTarget: overrideTarget) }
+            }
         }
     }
     private func navigate(_ requested: String, proxy: ScrollViewProxy) {
@@ -114,12 +196,14 @@ struct SeriesInspector: View {
             else if assessment?.reviewSteps?.contains(where: { $0.target == "override:run" }) == true { target = "override:run" }
         }
         if target == "rules" {
+            ruleTab = .match
             withAnimation { proxy.scrollTo("rules", anchor: .center) }
             inspectorFocus = "rules"
         } else if target == "evidence" {
+            ruleTab = .match
             evidenceExpanded = true
             withAnimation { proxy.scrollTo("evidence", anchor: .top) }
-        } else if target.hasPrefix("override:") || series.override != nil || (rule?.action == "exclude" && series.decision == "include") {
+        } else if target.hasPrefix("override:") || series.override != nil || series.filenameLabels?[target] != nil || (rule?.action == "exclude" && series.decision == "include") {
             overrideTarget = target.replacingOccurrences(of: "override:", with: "")
             overrideOpen = true
         } else {
@@ -155,13 +239,47 @@ struct ReviewStepCard: View {
 }
 
 struct AssignmentEditor: View {
+    let schema: NativeFilenameSchema?
     @Binding var output: BIDSAssignment
+    var sourceSeries: DICOMSeries? = nil
     var focusRequest: InspectorFocusRequest? = nil
     var onFocus: (String) -> Void = { _ in }
     @FocusState private var fieldFocus: String?
     private let suffixes = ReviewGuidance.suffixes
     private var entityFields: [String] { ReviewGuidance.entities + output.entities.keys.filter { !ReviewGuidance.entities.contains($0) }.sorted() }
+    @State private var moreFields = false
+    private func entityRow(_ key: String, resolved: BIDSAssignment?) -> some View {
+        HStack {
+            Text(key).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
+            TextField(placeholder(for: key), text: Binding(get: { output.entities[key] ?? "" }, set: { value in output.entities[key] = value.isEmpty ? nil : value }))
+                .focused($fieldFocus, equals: key).accessibilityLabel(key)
+            if output.entities[key] == "*", let resolved {
+                Text(resolved.entities[key] ?? (key == "run" ? "Auto" : "—"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !ReviewGuidance.entities.contains(key) { Button("Remove") { output.entities[key] = nil }.help("Remove unsupported entity") }
+        }.guidedField(fieldFocus == key).id("rule-" + key)
+    }
+    private func placeholder(for key: String) -> String {
+        switch key {
+        case "run": return "Automatic for repeats"
+        case "dir", "part": return "Automatic when needed"
+        case "task" where output.datatype == "func": return "Required · e.g. rest or nback"
+        default: return "Optional label"
+        }
+    }
     var body: some View {
+        let resolved = sourceSeries.map { NativeRules.resolve(output, for: $0, schema: schema) }
+        let allowed = schema?.rule(for: output)?.entities
+        let fields = entityFields.filter { key in
+            let explicit = output.entities[key].map { $0 != "*" } ?? false
+            return allowed == nil || allowed?[key] != nil || explicit ||
+                (key == "echo" && ["fmap", "dwi"].contains(output.datatype))
+        }
+        let primary = fields.filter { key in
+            ["task", "acq", "dir", "echo"].contains(key) || allowed?[key] == "required"
+        }
+        let additional = fields.filter { !primary.contains($0) }
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Picker("Type", selection: $output.datatype) {
@@ -176,19 +294,21 @@ struct AssignmentEditor: View {
                 }
                 .focused($fieldFocus, equals: "suffix").guidedField(fieldFocus == "suffix").id("rule-suffix")
             }
-            ForEach(entityFields, id: \.self) { key in
-                HStack {
-                    Text(key).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).frame(width: 36, alignment: .leading)
-                    TextField(key == "run" ? "Automatic for repeats" : key == "task" && output.datatype == "func" ? "Required · e.g. rest or nback" : "Optional label", text: Binding(get: { output.entities[key] ?? "" }, set: { value in output.entities[key] = value.isEmpty ? nil : value }))
-                        .focused($fieldFocus, equals: key).accessibilityLabel(key)
-                    if !ReviewGuidance.entities.contains(key) { Button("Remove") { output.entities[key] = nil }.help("Remove unsupported entity") }
-                }.guidedField(fieldFocus == key).id("rule-" + key)
+            ForEach(primary, id: \.self) { entityRow($0, resolved: resolved) }
+            if !additional.isEmpty {
+                DisclosureGroup("More filename fields", isExpanded: $moreFields) {
+                    ForEach(additional, id: \.self) { entityRow($0, resolved: resolved) }
+                }
             }
+        }
+        .onAppear {
+            if additional.contains(where: { key in output.entities[key].map { $0 != "*" } ?? false }) { moreFields = true }
         }
         .task(id: focusRequest?.id) {
             guard let request = focusRequest else { return }
             await Task.yield()
             let target = request.target == "next" ? ReviewGuidance.firstMissingField(output) : request.target
+            if let target, additional.contains(target) { moreFields = true; await Task.yield() }
             fieldFocus = target
             if let target { onFocus(target) }
         }
@@ -202,22 +322,33 @@ extension View {
     }
 }
 
+struct RuleSectionPicker: View {
+    @Binding var section: RuleEditor.Section
+    var body: some View {
+        Picker("Rule editor", selection: $section) {
+            Text("Match scans").tag(RuleEditor.Section.match)
+            Text("Name files").tag(RuleEditor.Section.naming)
+        }.pickerStyle(.segmented).labelsHidden()
+    }
+}
+
 struct RuleEditor: View {
     @ObservedObject var store: AppStore
+    enum Section { case match, naming }
+    @Binding var section: Section
     @State private var draft: MappingRule
     @State private var minimum: String
     @State private var sidecars: String
-    @State private var confirm = false
     @State private var localError: String?
     @State private var assignmentFocus: InspectorFocusRequest?
     @State private var sidecarsExpanded = false
     @FocusState private var controlFocus: String?
-    @State private var highlightedControl: String?
     var sourceSeries: DICOMSeries?
     var focusRequest: InspectorFocusRequest?
     var onFocus: (String) -> Void
     var onApply: (MappingRule) -> Void
-    init(store: AppStore, initial: MappingRule, sourceSeries: DICOMSeries? = nil, focusRequest: InspectorFocusRequest? = nil, onFocus: @escaping (String) -> Void = { _ in }, onApply: @escaping (MappingRule) -> Void) {
+    init(store: AppStore, section: Binding<Section>, initial: MappingRule, sourceSeries: DICOMSeries? = nil, focusRequest: InspectorFocusRequest? = nil, onFocus: @escaping (String) -> Void = { _ in }, onApply: @escaping (MappingRule) -> Void) {
+        _section = section
         self.store = store; self.onApply = onApply
         self.sourceSeries = sourceSeries; self.focusRequest = focusRequest; self.onFocus = onFocus
         _draft = State(initialValue: initial); _minimum = State(initialValue: initial.minimumVolumes.map(String.init) ?? "")
@@ -226,92 +357,121 @@ struct RuleEditor: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Rule name", text: $draft.name)
-            ForEach(draft.conditions.indices, id: \.self) { index in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Picker("Header", selection: $draft.conditions[index].field) {
-                            ForEach(["ProtocolName", "SeriesDescription", "ImageType", "Modality", "Manufacturer", "SequenceName", "ScanningSequence", "SequenceVariant", "MRAcquisitionType", "EchoTime", "RepetitionTime", "FlipAngle", "EchoNumbers", "SeriesNumber", "Rows", "Columns", "InPlanePhaseEncodingDirection"], id: \.self) { Text($0) }
-                        }.labelsHidden().onChange(of: draft.conditions[index].field) { _, field in
-                            guard sourceSeries != nil else { return }
-                            draft.conditions[index].value = ReviewGuidance.headerValue(field, from: sourceSeries) ?? ""
-                            controlFocus = "condition-\(index)"
-                        }
-                        Button { draft.conditions.remove(at: index) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
-                    }
-                    HStack {
-                        Picker("Match", selection: $draft.conditions[index].operation) { Text("equals").tag("equals"); Text("glob").tag("glob"); Text("contains").tag("contains") }.labelsHidden().frame(width: 95)
-                        TextField("Header value", text: $draft.conditions[index].value)
-                            .focused($controlFocus, equals: "condition-\(index)")
-                    }
-                    if sourceSeries != nil && (ReviewGuidance.headerValue(draft.conditions[index].field, from: sourceSeries) ?? "").isEmpty {
-                        Text("This series has no \(draft.conditions[index].field) value. Choose another header or enter a match value.").font(.caption).foregroundStyle(.orange)
-                    }
-                    Toggle("Case sensitive", isOn: $draft.conditions[index].caseSensitive).font(.caption)
-                }.padding(8).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
-                    .guidedField(controlFocus == "condition-\(index)").id("rule-condition-\(index)")
-            }
-            Button("Add header condition (AND)") {
-                draft.conditions.append(MatchCondition(value: ReviewGuidance.headerValue("SeriesDescription", from: sourceSeries) ?? ""))
-            }.font(.caption).focused($controlFocus, equals: "addCondition").guidedField(controlFocus == "addCondition").id("rule-addCondition")
-            Picker("Rule recommendation", selection: $draft.action) { Text("Include").tag("include"); Text("Exclude").tag("exclude") }
-            if draft.action == "include" {
-                AssignmentEditor(output: $draft.output, focusRequest: assignmentFocus, onFocus: onFocus)
-                HStack { Text("Minimum volumes").font(.caption); TextField("No minimum", text: $minimum).frame(width: 95).focused($controlFocus, equals: "minimum") }
-                    .guidedField(controlFocus == "minimum").id("rule-minimum")
-                Text("Below the minimum or unknown → Needs review. This does not prove an acquisition is incomplete.").font(.caption).foregroundStyle(.secondary)
-                DisclosureGroup("Sidecar metadata overrides", isExpanded: $sidecarsExpanded) {
-                    Text("Verified JSON values added after conversion. Manage B0 references in Associations.").font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text: $sidecars).font(.system(.caption, design: .monospaced)).frame(height: 120).border(.quaternary).focused($controlFocus, equals: "sidecars")
-                }.font(.caption).guidedField(controlFocus == "sidecars").id("rule-sidecars")
-            }
-            if !draft.blockedReasons.isEmpty {
-                Text(draft.blockedReasons.joined(separator: "\n")).font(.caption).foregroundStyle(.orange)
-                Button("I have repaired the unsupported settings") { draft.blockedReasons = [] }.font(.caption)
-                    .focused($controlFocus, equals: "migration").guidedField(controlFocus == "migration").id("rule-migration")
-            }
+            TextField("Rule name", text: $draft.name).focused($controlFocus, equals: "name").id("rule-name")
+            if section == .match { matchingFields }
+            else if draft.action == "include" { namingFields }
+            else { Text("Excluded scans have no output filename.").foregroundStyle(.secondary) }
             if let localError { Text(localError).font(.caption).foregroundStyle(.red) }
-            HStack {
-                Text("Matches \(store.impact(draft)) series").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Apply rule…") {
-                    do {
-                        let next = ReviewGuidance.nextRuleField(draft, minimum: minimum)
-                        if next != "applyRule" {
-                            localError = "Complete the highlighted setting, then apply the rule."
-                            focusField(next)
-                            return
-                        }
-                        if !minimum.isEmpty && (Int(minimum) == nil || Int(minimum)! < 1) { throw Engine.engineError("Minimum volumes must be a positive integer.") }
-                        guard !draft.conditions.isEmpty, draft.conditions.allSatisfy({ !$0.field.isEmpty && !$0.value.isEmpty }) else { throw Engine.engineError("Add a header field and nonempty match value.") }
-                        draft.minimumVolumes = Int(minimum)
-                        do { draft.sidecarOverrides = try JSONDecoder().decode([String: JSONValue].self, from: Data(sidecars.utf8)) }
-                        catch { focusField("sidecars"); throw Engine.engineError("Correct the sidecar JSON, then apply the rule. " + error.localizedDescription) }
-                        localError = nil; confirm = true
-                    } catch { localError = error.localizedDescription }
-                }.buttonStyle(.borderedProminent).focusable().focused($controlFocus, equals: "applyRule").guidedField(highlightedControl == "applyRule").id("rule-applyRule")
-            }
+            Text("Matches \(store.impact(draft)) series").font(.caption).foregroundStyle(.secondary)
         }.textFieldStyle(.roundedBorder)
+        .onSubmit { applyRule() }
         .task(id: focusRequest?.id) {
             guard let request = focusRequest else { return }
             await Task.yield()
             focusField(request.target == "next" ? ReviewGuidance.nextRuleField(draft, minimum: minimum) : request.target)
         }
-        .alert("Apply reusable rule?", isPresented: $confirm) {
-            Button("Apply rule") { onApply(draft) }; Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("This rule will match \(store.impact(draft)) current series. All assignments will be recalculated; scans that no longer match may need review. Manual Include/Exclude decisions and assignment overrides remain. Save the configuration to reuse this rule on future imports.")
+        .onChange(of: draft, initial: true) { _, rule in
+            if sourceSeries != nil { store.preview(rule) }
+        }
+        .onChange(of: sourceSeries?.decision) { _, _ in
+            if sourceSeries != nil { store.preview(draft) }
+        }
+        .onDisappear { if sourceSeries != nil { store.previewIDs = [] } }
+    }
+    @ViewBuilder private var matchingFields: some View {
+        if draft.conditions.count > 1 {
+            Picker("Match", selection: Binding(get: { draft.matchAnyCondition == true }, set: { draft.matchAnyCondition = $0 ? true : nil })) {
+                Text("All conditions (AND)").tag(false)
+                Text("Any condition (OR)").tag(true)
+            }
+        }
+        ForEach(draft.conditions.indices, id: \.self) { index in
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Picker("Header", selection: $draft.conditions[index].field) {
+                        ForEach(NativeBulkImport.indexedFields, id: \.self) { Text($0) }
+                    }.labelsHidden().onChange(of: draft.conditions[index].field) { _, field in
+                        guard sourceSeries != nil else { return }
+                        draft.conditions[index].value = ReviewGuidance.headerValue(field, from: sourceSeries) ?? ""
+                        controlFocus = "condition-\(index)"
+                    }
+                    Button { draft.conditions.remove(at: index) } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
+                }
+                HStack {
+                    Picker("Match", selection: $draft.conditions[index].operation) { Text("equals").tag("equals"); Text("glob").tag("glob"); Text("contains").tag("contains") }.labelsHidden().frame(width: 95)
+                    TextField("Header value", text: $draft.conditions[index].value)
+                        .focused($controlFocus, equals: "condition-\(index)")
+                }
+                if sourceSeries != nil && (ReviewGuidance.headerValue(draft.conditions[index].field, from: sourceSeries) ?? "").isEmpty {
+                    Text("This series has no \(draft.conditions[index].field) value. Choose another header or enter a match value.").font(.caption).foregroundStyle(.orange)
+                }
+                Toggle("Case sensitive", isOn: $draft.conditions[index].caseSensitive).font(.caption)
+            }.padding(8).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                .guidedField(controlFocus == "condition-\(index)").id("rule-condition-\(index)")
+        }
+        Button("Add header condition") {
+            draft.conditions.append(MatchCondition(value: ReviewGuidance.headerValue("SeriesDescription", from: sourceSeries) ?? ""))
+        }.font(.caption).focused($controlFocus, equals: "addCondition").guidedField(controlFocus == "addCondition").id("rule-addCondition")
+        Picker("Rule recommendation", selection: $draft.action) { Text("Include").tag("include"); Text("Exclude").tag("exclude") }
+        if draft.action == "include" {
+            HStack { Text("Minimum volumes").font(.caption); TextField("No minimum", text: $minimum).frame(width: 95).focused($controlFocus, equals: "minimum") }
+                .guidedField(controlFocus == "minimum").id("rule-minimum")
+            Text("Matching scans below this minimum or with an unknown count need review.").font(.caption).foregroundStyle(.secondary)
+        }
+        if !draft.blockedReasons.isEmpty {
+            Text(draft.blockedReasons.joined(separator: "\n")).font(.caption).foregroundStyle(.orange)
+            Button("I have repaired the unsupported settings") { draft.blockedReasons = [] }.font(.caption)
+                .focused($controlFocus, equals: "migration").guidedField(controlFocus == "migration").id("rule-migration")
+        }
+    }
+    @ViewBuilder private var namingFields: some View {
+        Button("Auto-fill empty entities") {
+            for key in ReviewGuidance.entities where draft.output.entities[key] == nil { draft.output.entities[key] = "*" }
+        }.font(.caption).disabled(ReviewGuidance.entities.allSatisfy { draft.output.entities[$0] != nil })
+        Text("Use * to take the filename label from each matched scan.").font(.caption).foregroundStyle(.secondary)
+        AssignmentEditor(schema: store.workspace.filenameSchema, output: $draft.output, sourceSeries: sourceSeries, focusRequest: assignmentFocus, onFocus: onFocus)
+        DisclosureGroup("Sidecar metadata overrides", isExpanded: $sidecarsExpanded) {
+            Text("Verified JSON values added after conversion. Manage B0 references in Associations.").font(.caption).foregroundStyle(.secondary)
+            TextField("Sidecar JSON", text: $sidecars, axis: .vertical)
+                .font(.system(.caption, design: .monospaced)).lineLimit(4...10).focused($controlFocus, equals: "sidecars")
+        }.font(.caption).guidedField(controlFocus == "sidecars").id("rule-sidecars")
+    }
+    private func applyRule() {
+        guard !store.busy else { return }
+        let next = ReviewGuidance.nextRuleField(draft, minimum: minimum)
+        guard next == "applyRule" else {
+            localError = "Complete the highlighted setting and press Return."
+            focusField(next)
+            return
+        }
+        if draft.action == "include", let sourceSeries, NativeRules.matches(draft, sourceSeries),
+           let field = ReviewGuidance.firstMissingField(NativeRules.resolve(draft.output, for: sourceSeries, schema: store.workspace.filenameSchema)) {
+            localError = "Enter a value for \(field) for this acquisition."
+            focusField(field)
+            return
+        }
+        var rule = draft
+        rule.minimumVolumes = Int(minimum)
+        do {
+            rule.sidecarOverrides = try JSONDecoder().decode([String: JSONValue].self, from: Data(sidecars.utf8))
+            localError = nil
+            onApply(rule)
+        } catch {
+            localError = "Correct the sidecar JSON and press Return. " + error.localizedDescription
+            focusField("sidecars")
         }
     }
     private func focusField(_ target: String) {
-        highlightedControl = target
         if ["datatype", "suffix"].contains(target) || draft.output.entities.keys.contains(target) || ReviewGuidance.entities.contains(target) {
+            section = .naming
             controlFocus = nil
             assignmentFocus = InspectorFocusRequest(target: target)
         } else {
+            section = target == "sidecars" ? .naming : .match
             if target == "sidecars" { sidecarsExpanded = true }
-            controlFocus = target
-            onFocus(target)
+            let field = target == "applyRule" ? "name" : target
+            controlFocus = field
+            onFocus(field)
         }
     }
 }
@@ -331,22 +491,32 @@ struct OverrideView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Override series \(series.number) assignment").font(.title2.bold())
             Text("Only this acquisition. The reusable rule and Include/Exclude decision stay unchanged.").foregroundStyle(.secondary)
-            AssignmentEditor(output: $output, focusRequest: focusRequest)
+            AssignmentEditor(schema: store.workspace.filenameSchema, output: $output, focusRequest: focusRequest)
+                .onSubmit { applyOverride() }
             if let validationMessage { Text(validationMessage).foregroundStyle(.orange).font(.caption) }
-            HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Apply override") {
-                if let field = ReviewGuidance.firstMissingField(output) {
-                    validationMessage = "Complete the highlighted \(field) field, then apply the override."
-                    focusRequest = InspectorFocusRequest(target: field)
-                } else { store.updateSeries(series.id) { $0.override = output }; dismiss() }
-            }.buttonStyle(.borderedProminent) }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Apply override", action: applyOverride).buttonStyle(.borderedProminent)
+            }
         }.padding(24).frame(width: 460)
         .onAppear { focusRequest = InspectorFocusRequest(target: focusTarget) }
+    }
+    private func applyOverride() {
+        if let field = ReviewGuidance.firstMissingField(output) {
+            validationMessage = "Complete the highlighted \(field) field, then apply the override."
+            focusRequest = InspectorFocusRequest(target: field)
+        } else {
+            store.updateSeries(series.id) { $0.override = output; $0.filenameLabels = nil }
+            dismiss()
+        }
     }
 }
 
 struct ProtocolSettingsView: View {
     @ObservedObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @State private var ruleTab = RuleEditor.Section.match
     @State private var editing: MappingRule?
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -356,7 +526,7 @@ struct ProtocolSettingsView: View {
                 VStack(alignment: .leading) { Text("Default output directory").font(.headline); Text(store.config.defaultOutputDirectory.isEmpty ? "Not set" : store.config.defaultOutputDirectory).font(.caption).textSelection(.enabled) }
                 Spacer(); Button("Choose…") { store.chooseOutput(useAsDefault: true) }
             }
-            Text("Participant labels are suggested from unused numeric labels in the output dataset. Confirm identity and session for each imported study before conversion.").font(.caption).foregroundStyle(.secondary)
+            Text("Participant labels are suggested from unused numeric labels in the output dataset. Participant and session labels can be edited in Output.").font(.caption).foregroundStyle(.secondary)
             HStack { Text("Saved rules, including unmatched rules").font(.headline); Spacer(); Button("Add rule") { editing = store.newRule(for: nil) } }
             List {
                 ForEach(store.config.rules) { rule in
@@ -370,10 +540,12 @@ struct ProtocolSettingsView: View {
             Divider()
             HStack { Text("Saves rules and association recipes. Series exclusions and overrides belong only to the current import.").font(.caption).foregroundStyle(.secondary); Spacer(); Button("Save configuration…") { store.saveConfiguration() } }
         }.padding(24).frame(width: 680, height: 600).textFieldStyle(.roundedBorder)
-        .sheet(item: $editing) { rule in
+        .sheet(item: $editing, onDismiss: { ruleTab = .match }) { rule in
             VStack(alignment: .leading) {
                 HStack { Text("Edit reusable rule").font(.title2.bold()); Spacer(); Button("Close") { editing = nil } }.padding()
-                ScrollView { RuleEditor(store: store, initial: rule) { store.applyRule($0); editing = nil }.padding() }
+                RuleSectionPicker(section: $ruleTab).padding(.horizontal)
+                Text("Press Return in a rule field to apply your changes.").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                ScrollView { RuleEditor(store: store, section: $ruleTab, initial: rule) { store.applyRule($0); editing = nil }.padding() }
             }.frame(width: 520, height: 720)
         }
     }

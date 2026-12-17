@@ -15,7 +15,7 @@ struct MatchCondition: Codable, Identifiable, Equatable {
     var caseSensitive = false
 }
 
-struct BIDSAssignment: Codable, Equatable {
+struct BIDSAssignment: Codable, Hashable {
     var datatype = "anat"
     var suffix = "T1w"
     var entities: [String: String] = [:]
@@ -25,6 +25,8 @@ struct MappingRule: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var name = "New rule"
     var conditions: [MatchCondition] = []
+    /// Older protocols omit this flag and match all conditions.
+    var matchAnyCondition: Bool?
     var action = "include"
     var output = BIDSAssignment()
     var minimumVolumes: Int?
@@ -45,13 +47,7 @@ struct ProtocolConfiguration: Codable {
     var defaultOutputDirectory = ""
     var rules: [MappingRule] = []
     var associationRules: [AssociationRecipe] = []
-}
-
-struct SourceFile: Codable {
-    var path: String
-    var size: Int64
-    var modifiedNS: Int64
-    var sopUID: String
+    var matchBlipEchoes = true
 }
 
 struct DICOMSeries: Codable, Identifiable {
@@ -60,15 +56,33 @@ struct DICOMSeries: Codable, Identifiable {
     var number: String
     var name: String
     var headers: [String: String]
-    var files: [SourceFile]
     var warnings: [String]
     var decision: String
     var reason: String
-    var frameCount: Int
     var volumeCount: Int?
     var volumeEvidence: String
     var override: BIDSAssignment?
+    var filenameLabels: [String: String]?
     var suggestion: AssignmentSuggestion?
+    /// NIfTI produced by dcm2niix at import. Older workspaces may lack the cache path.
+    var convertedImage: String?
+    var sourceSeriesID: String?
+    var multiEchoIndex: Int?
+    var acquisitionID: String { sourceSeriesID ?? id }
+
+    func cachedImageURL() throws -> URL {
+        guard let convertedImage, !convertedImage.isEmpty else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "Missing reviewed image. Reimport the DICOM folder."])
+        }
+        return URL(fileURLWithPath: convertedImage)
+    }
+
+    var imageExtension: String { convertedImage?.hasSuffix(".nii") == true ? ".nii" : ".nii.gz" }
+
+    var volumeDisplay: String {
+        guard let volumeCount else { return "Unknown" }
+        return String(volumeCount)
+    }
 }
 
 struct AssignmentSuggestion: Codable {
@@ -98,7 +112,11 @@ struct StudyAssignment: Codable, Identifiable {
     var patientID: String
     var participant: String
     var session: String
-    var confirmed: Bool
+    var labelsEdited: Bool
+    enum CodingKeys: String, CodingKey {
+        case id, date, description, patientID, participant, session
+        case labelsEdited = "confirmed"  // Previous workspace payloads used this key.
+    }
 }
 
 struct ScanAssociation: Codable, Identifiable {
@@ -109,11 +127,16 @@ struct ScanAssociation: Codable, Identifiable {
 }
 
 struct ImportWorkspace: Codable {
+    var bidsVersion: String?
     var series: [DICOMSeries] = []
     var studies: [StudyAssignment] = []
     var associations: [ScanAssociation] = []
     var notices: [String] = []
     var outputDirectory = ""
+    /// Original input paths for bulk imports, whose rows refer to cached images.
+    var inputPaths: [String]?
+    var autoAssociateBlips: Bool?
+    var dismissedAutomaticAssociationIDs: Set<String>?
 }
 
 struct SeriesAssessment: Codable, Identifiable {
@@ -121,6 +144,7 @@ struct SeriesAssessment: Codable, Identifiable {
     var status: String
     var issues: [String]
     var matchedRuleIDs: [String]
+    var previewStem: String { String(preview.dropLast(preview.hasSuffix(".nii.gz") ? 7 : 4)) }
     var preview: String
     var ruleID: String?
     var ruleName: String?

@@ -1,0 +1,516 @@
+{
+  "bidsVersion": "1.10.0",
+  "entityOrder": [
+    "sub",
+    "ses",
+    "task",
+    "acq",
+    "ce",
+    "rec",
+    "dir",
+    "run",
+    "mod",
+    "echo",
+    "flip",
+    "inv",
+    "mt",
+    "part",
+    "chunk"
+  ],
+  "entityNames": {
+    "acq": "Acquisition",
+    "ce": "Contrast Enhancing Agent",
+    "chunk": "Chunk",
+    "dir": "Phase-Encoding Direction",
+    "echo": "Echo",
+    "flip": "Flip Angle",
+    "inv": "Inversion Time",
+    "mod": "Corresponding Modality",
+    "mt": "Magnetization Transfer",
+    "part": "Part",
+    "rec": "Reconstruction",
+    "run": "Run",
+    "ses": "Session",
+    "sub": "Subject",
+    "task": "Task"
+  },
+  "rules": {
+    "anat": [
+      {
+        "suffixes": [
+          "T1w",
+          "T2w",
+          "PDw",
+          "T2starw",
+          "FLAIR",
+          "inplaneT1",
+          "inplaneT2",
+          "PDT2",
+          "angio",
+          "T2star",
+          "FLASH",
+          "PD"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "T1map",
+          "T2map",
+          "T2starmap",
+          "R1map",
+          "R2map",
+          "R2starmap",
+          "PDmap",
+          "MTRmap",
+          "MTsat",
+          "UNIT1",
+          "T1rho",
+          "MWFmap",
+          "MTVmap",
+          "Chimap",
+          "S0map",
+          "M0map"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "defacemask"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "mod": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "MESE",
+          "MEGRE"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "VFA"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "flip": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "IRT1"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "inv": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "MP2RAGE"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "flip": "optional",
+          "inv": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "MPM",
+          "MTS"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "flip": "required",
+          "mt": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "MTR"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "mt": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      }
+    ],
+    "func": [
+      {
+        "suffixes": [
+          "bold",
+          "cbv",
+          "sbref"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "required",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "dir": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "noRF"
+        ],
+        "entities": {
+          "mod": "optional",
+          "sub": "required",
+          "ses": "optional",
+          "task": "required",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "dir": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "phase"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "task": "required",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "dir": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "chunk": "optional"
+        }
+      }
+    ],
+    "dwi": [
+      {
+        "suffixes": [
+          "dwi"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "rec": "optional",
+          "dir": "optional",
+          "run": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "sbref"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "rec": "optional",
+          "dir": "optional",
+          "run": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      }
+    ],
+    "fmap": [
+      {
+        "suffixes": [
+          "phasediff",
+          "phase1",
+          "phase2",
+          "magnitude1",
+          "magnitude2",
+          "magnitude",
+          "fieldmap"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "run": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "epi"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "dir": "required",
+          "run": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "m0scan"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "dir": "required",
+          "run": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "TB1DAM"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "flip": "required",
+          "inv": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "TB1EPI"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "required",
+          "flip": "required",
+          "inv": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "TB1AFI",
+          "TB1TFL",
+          "TB1RFM",
+          "RB1COR"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "flip": "optional",
+          "inv": "optional",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "TB1SRGE"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "echo": "optional",
+          "flip": "required",
+          "inv": "required",
+          "part": "optional",
+          "chunk": "optional"
+        }
+      },
+      {
+        "suffixes": [
+          "TB1map",
+          "RB1map"
+        ],
+        "entities": {
+          "sub": "required",
+          "ses": "optional",
+          "acq": "optional",
+          "ce": "optional",
+          "rec": "optional",
+          "run": "optional",
+          "chunk": "optional"
+        }
+      }
+    ]
+  },
+  "suffixNames": {
+    "Chimap": "Quantitative susceptibility map (QSM)",
+    "FLAIR": "Fluid attenuated inversion recovery image",
+    "FLASH": "Fast-Low-Angle-Shot image",
+    "IRT1": "Inversion recovery T1 mapping",
+    "M0map": "Equilibrium magnetization (M0) map",
+    "MEGRE": "Multi-echo Gradient Recalled Echo",
+    "MESE": "Multi-echo Spin Echo",
+    "MP2RAGE": "Magnetization Prepared Two Gradient Echoes",
+    "MPM": "Multi-parametric Mapping",
+    "MTR": "Magnetization Transfer Ratio",
+    "MTRmap": "Magnetization transfer ratio image",
+    "MTS": "Magnetization transfer saturation",
+    "MTVmap": "Macromolecular tissue volume (MTV) image",
+    "MTsat": "Magnetization transfer saturation image",
+    "MWFmap": "Myelin water fraction image",
+    "PD": "Proton density image",
+    "PDT2": "PD and T2 weighted image",
+    "PDmap": "Proton density image",
+    "PDw": "Proton density (PD) weighted image",
+    "R1map": "Longitudinal relaxation rate image",
+    "R2map": "True transverse relaxation rate image",
+    "R2starmap": "Observed transverse relaxation rate image",
+    "RB1COR": "RB1COR",
+    "RB1map": "RF receive sensitivity map",
+    "S0map": "Observed signal amplitude (S0) image",
+    "T1map": "Longitudinal relaxation time image",
+    "T1rho": "T1 in rotating frame (T1 rho) image",
+    "T1w": "T1-weighted image",
+    "T2map": "True transverse relaxation time image",
+    "T2star": "T2\\* image",
+    "T2starmap": "Observed transverse relaxation time image",
+    "T2starw": "T2star weighted image",
+    "T2w": "T2-weighted image",
+    "TB1AFI": "TB1AFI",
+    "TB1DAM": "TB1DAM",
+    "TB1EPI": "TB1EPI",
+    "TB1RFM": "TB1RFM",
+    "TB1SRGE": "TB1SRGE",
+    "TB1TFL": "TB1TFL",
+    "TB1map": "RF transmit field image",
+    "UNIT1": "Homogeneous (flat) T1-weighted MP2RAGE image",
+    "VFA": "Variable flip angle",
+    "angio": "Angiogram",
+    "bold": "Blood-Oxygen-Level Dependent image",
+    "cbv": "Cerebral blood volume image",
+    "defacemask": "Defacing Mask",
+    "dwi": "Diffusion-weighted image",
+    "epi": "EPI",
+    "fieldmap": "Fieldmap",
+    "inplaneT1": "Inplane T1",
+    "inplaneT2": "Inplane T2",
+    "m0scan": "M0 image",
+    "magnitude": "Magnitude",
+    "magnitude1": "Magnitude",
+    "magnitude2": "Magnitude",
+    "noRF": "No Radio Frequency Excitation Scan",
+    "phase": "Phase image",
+    "phase1": "Phase",
+    "phase2": "Phase",
+    "phasediff": "Phase-difference",
+    "sbref": "Single-band reference image"
+  }
+}

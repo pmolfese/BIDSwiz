@@ -11,13 +11,90 @@ import AppKit
 import UniformTypeIdentifiers
 import Darwin
 
+@MainActor final class ConfigurationFormatPicker: NSObject {
+    let menu = NSPopUpButton()
+    let note = NSTextField(wrappingLabelWithString: "")
+    let script = NSButton(checkboxWithTitle: "Save example .zsh script", target: nil, action: nil)
+    weak var panel: NSSavePanel?
+    enum Format: Int { case native, dcm2bids, heudiconv }
+    var format: Format { Format(rawValue: menu.indexOfSelectedItem) ?? .native }
+
+    init(panel: NSSavePanel) {
+        self.panel = panel
+        super.init()
+        menu.addItems(withTitles: ["BIDSwiz (.bidswiz.json)", "dcm2bids 3.x (.dcm2bids.json)", "HeuDiConv heuristic (.py)"])
+        menu.setAccessibilityLabel("Configuration format")
+        menu.target = self
+        menu.action = #selector(formatChanged)
+        let row = NSStackView(views: [NSTextField(labelWithString: "Format"), menu])
+        let accessory = NSStackView(views: [row, script, note])
+        accessory.orientation = .vertical
+        accessory.alignment = .leading
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 400
+        accessory.setFrameSize(NSSize(width: 430, height: 107))
+        panel.accessoryView = accessory
+        formatChanged()
+    }
+
+    @objc private func formatChanged() {
+        guard let panel else { return }
+        var stem = panel.nameFieldStringValue
+        for suffix in [".bidswiz.json", ".dcm2bids.json", ".json", ".bidswiz", ".dcm2bids", ".py"] where stem.lowercased().hasSuffix(suffix) {
+            stem.removeLast(suffix.count)
+            break
+        }
+        script.isHidden = format == .native
+        let suffix: String
+        switch format {
+        case .native:
+            suffix = ".bidswiz.json"
+            note.stringValue = "Saves the editable BIDSwiz protocol, including review settings and association recipes."
+        case .dcm2bids:
+            suffix = ".dcm2bids.json"
+            note.stringValue = "Exports include rules and blip links. The optional script gives each session its own B0 identifiers."
+        case .heudiconv:
+            suffix = ".py"
+            note.stringValue = "Exports include rules, saved recipes and automatic blip matching. The heuristic gives each session its own B0 identifiers."
+        }
+        panel.allowedContentTypes = format == .heudiconv ? [.pythonScript] : [.json]
+        panel.nameFieldStringValue = stem + suffix
+    }
+}
+
+final class ImportCache {
+    let directory: URL
+    private let terminationObserver: NSObjectProtocol
+
+    init(session: NativeCacheSession) throws {
+        try session.acquire()
+        let url = session.root.appendingPathComponent(UUID().uuidString)
+        directory = url
+        terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                                     object: nil, queue: nil) { _ in
+            NativeTemporaryFiles.releaseImport(url)
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(terminationObserver)
+        NativeTemporaryFiles.releaseImport(directory)
+    }
+}
+
 @MainActor final class AppStore: ObservableObject {
     @Published var workspace = ImportWorkspace()
     @Published var config = ProtocolConfiguration()
     @Published var assessments: [SeriesAssessment] = []
-    @Published var selectedSeriesID: String?
+    @Published var selectedSeriesIDs: Set<String> = []
+    @Published var previewIDs: Set<String> = []
+    var selectedSeriesID: String? { selectedSeriesIDs.count == 1 ? selectedSeriesIDs.first : nil }
     @Published var reviewNavigation: ReviewNavigation?
     @Published var page = "Import"
+    private var importCache: ImportCache?
+    var importDirectory: URL? { importCache?.directory }
+
     private var activeJobID: UUID?
     @Published var busy = false
     @Published var activity = ""
@@ -34,19 +111,56 @@ import Darwin
     var converterLocation: NativeConverterLocation { .resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "") }
     var converterUnavailable: Bool { !converterLocation.isAvailable }
 
+    func removeAssociation(_ entry: AssociationEntry) {
+        var dismissed = workspace.dismissedAutomaticAssociationIDs ?? []
+        switch entry.id {
+        case .automatic(let id):
+            dismissed.insert(id)
+            workspace.dismissedAutomaticAssociationIDs = dismissed
+            return
+        case .recipe(let id):
+            config.associationRules.removeAll { $0.id == id }
+            dirty = true
+        case .current(let id):
+            workspace.associations.removeAll { $0.id == id }
+        }
+        // Removing a manual link can make the identical automatic pair eligible again.
+        var automaticWorkspace = workspace
+        automaticWorkspace.autoAssociateBlips = true
+        for candidate in NativeConversion.associationEntries(automaticWorkspace, config, assessments) {
+            guard case .automatic(let id) = candidate.id else { continue }
+            if entry.groups.contains(where: {
+                Set($0.sourceIDs) == candidate.sourceIDs && Set($0.targetIDs) == candidate.targetIDs
+            }) { dismissed.insert(id) }
+        }
+        workspace.dismissedAutomaticAssociationIDs = dismissed
+    }
+
     var selectedSeries: DICOMSeries? { workspace.series.first { $0.id == selectedSeriesID } }
     var selectedAssessment: SeriesAssessment? { assessments.first { $0.id == selectedSeriesID } }
     var includedCount: Int { assessments.filter { $0.status == "Included" }.count }
     var excludedCount: Int { assessments.filter { $0.status == "Excluded" }.count }
     var reviewCount: Int { assessments.filter { $0.status == "Needs review" }.count }
     var canConvert: Bool {
-        let includedIDs = Set(assessments.filter { $0.status == "Included" }.map(\.id))
-        let studyIDs = Set(workspace.series.filter { includedIDs.contains($0.id) }.map(\.studyID))
-        return !busy && includedCount > 0 && reviewCount == 0 && !workspace.outputDirectory.isEmpty && workspace.studies.filter { studyIDs.contains($0.id) }.allSatisfy { $0.confirmed }
+        !busy && includedCount > 0 && reviewCount == 0 && !workspace.outputDirectory.isEmpty &&
+            NativeConversion.studyLabelIssues(workspace, assessments).isEmpty
+    }
+
+    private var pendingLabelRefresh: Task<Void, Never>?
+    func editStudyLabel(_ index: Int, _ field: WritableKeyPath<StudyAssignment, String>, _ value: String) {
+        workspace.studies[index][keyPath: field] = value
+        workspace.studies[index].labelsEdited = true
+        pendingLabelRefresh?.cancel()
+        pendingLabelRefresh = Task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            assessments = NativeRules.assess(workspace, config)
+        }
     }
 
     func perform(_ command: String, title: String, extra: [String: Any] = [:], completion: @escaping (EngineResponse) -> Void) {
-        guard !busy else { return }
+        let jobs = AppJobs.shared
+        guard !busy, !jobs.quitting else { return }
         do {
             var payload = extra
             payload["workspace"] = try Engine.object(workspace)
@@ -54,17 +168,21 @@ import Darwin
             let data = try Engine.request(command, values: payload)
             let jobID = UUID(); activeJobID = jobID
             busy = true; activity = title; progress = nil
+            let work = Task.detached(priority: .userInitiated) {
+                try Engine.run(data) { update in
+                    Task { @MainActor in if self.activeJobID == jobID { self.progress = update } }
+                }
+            }
+            jobs.register(jobID) { if command == "index" { work.cancel() } }
             Task {
+                defer { jobs.finished(jobID) }
                 do {
-                    let response = try await Task.detached(priority: .userInitiated) {
-                        try Engine.run(data) { update in
-                            Task { @MainActor in if self.activeJobID == jobID { self.progress = update } }
-                        }
-                    }.value
+                    let response = try await work.value
                     activeJobID = nil; busy = false; progress = nil
                     completion(response)
                 } catch {
-                    activeJobID = nil; busy = false; progress = nil; self.error = error.localizedDescription
+                    activeJobID = nil; busy = false; progress = nil
+                    if !jobs.quitting { self.error = error.localizedDescription }
                 }
             }
         } catch { self.error = error.localizedDescription }
@@ -99,11 +217,17 @@ import Darwin
             alert.addButton(withTitle: "Replace import"); alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("BIDSwiz/Imports/" + UUID().uuidString)
-        perform("index", title: "Reading DICOM headers…", extra: ["paths": urls.map(\.path), "cacheDirectory": cache.path, "outputDirectory": workspace.outputDirectory]) { response in
-            if let workspace = response.workspace {
+        let cache: ImportCache
+        do { cache = try ImportCache(session: AppJobs.shared.cache) }
+        catch { self.error = error.localizedDescription; return }
+        perform("index", title: "Importing DICOM scans…", extra: ["paths": urls.map(\.path), "cacheDirectory": cache.directory.path,
+                "dcm2niixPath": converterLocation.path,
+                "outputDirectory": workspace.outputDirectory]) { response in
+            if var workspace = response.workspace {
+                workspace.bidsVersion = self.workspace.bidsVersion
+                self.importCache = cache
                 self.workspace = workspace
-                self.selectedSeriesID = workspace.series.first?.id
+                self.selectedSeriesIDs = Set(workspace.series.prefix(1).map(\.id))
                 self.conversionReport = nil
                 self.page = workspace.series.isEmpty ? "Import" : "Review series"
                 self.refresh()
@@ -114,24 +238,48 @@ import Darwin
         guard let index = workspace.series.firstIndex(where: { $0.id == id }) else { return }
         update(&workspace.series[index]); refresh()
     }
+    var selectedFilenameFields: [String] {
+        let rows = assessments.filter { selectedSeriesIDs.contains($0.id) }
+        guard !rows.isEmpty, rows.count == selectedSeriesIDs.count, let schema = workspace.filenameSchema else { return [] }
+        let rules = rows.compactMap { $0.output.flatMap(schema.rule(for:)) }
+        guard rules.count == rows.count else { return [] }
+        return ["task", "acq", "dir", "part", "rec", "ce"].filter { key in
+            rules.allSatisfy { $0.entities[key] != nil }
+        }
+    }
+
+    func setSelectedFilenameLabel(_ value: String?, for key: String) {
+        guard !busy, selectedFilenameFields.contains(key) else { return }
+        if let value {
+            guard NativeRules.validFilenameLabel(value, for: key) else { return }
+        }
+        for index in workspace.series.indices where selectedSeriesIDs.contains(workspace.series[index].id) {
+            var labels = workspace.series[index].filenameLabels ?? [:]
+            labels[key] = value
+            workspace.series[index].filenameLabels = labels.isEmpty ? nil : labels
+        }
+        refresh()
+    }
     func applyRule(_ rule: MappingRule) {
         if let index = config.rules.firstIndex(where: { $0.id == rule.id }) { config.rules[index] = rule }
         else { config.rules.append(rule) }
         dirty = true; refresh()
     }
     func impact(_ rule: MappingRule) -> Int {
-        workspace.series.filter { series in
-            !rule.conditions.isEmpty && rule.conditions.allSatisfy { condition in
-                guard var actual = series.headers[condition.field] else { return false }
-                var expected = condition.value
-                if !condition.caseSensitive { actual = actual.lowercased(); expected = expected.lowercased() }
-                switch condition.operation {
-                case "contains": return actual.contains(expected)
-                case "glob": return fnmatch(expected, actual, FNM_NOESCAPE) == 0
-                default: return actual == expected
-                }
-            }
-        }.count
+        workspace.series.filter { NativeRules.matches(rule, $0) }.count
+    }
+    func preview(_ rule: MappingRule) {
+        let affected = Set(workspace.series.filter { series in
+            NativeRules.matches(rule, series) && rule.blockedReasons.isEmpty &&
+                (rule.action == "include" ? series.decision != "exclude" : series.decision != "include")
+        }.map(\.id))
+        if affected != previewIDs { previewIDs = affected }
+    }
+    func setSelectionDecision(_ decision: String) {
+        for index in workspace.series.indices where selectedSeriesIDs.contains(workspace.series[index].id) {
+            workspace.series[index].decision = decision
+        }
+        refresh()
     }
     func newRule(for series: DICOMSeries?) -> MappingRule {
         var rule = MappingRule()
@@ -139,13 +287,13 @@ import Darwin
             let field = (series.headers["SeriesDescription"] ?? "").isEmpty ? "ProtocolName" : "SeriesDescription"
             rule.name = series.name
             rule.conditions = [MatchCondition(field: field, operation: "equals", value: series.headers[field] ?? series.name, caseSensitive: true)]
-            rule.output = series.suggestion?.output ?? BIDSAssignment(datatype: "", suffix: "")
+            rule.output = NativeRules.automaticAssignment(series)
             if let action = series.suggestion?.recommendedAction { rule.action = action }
         } else { rule.conditions = [MatchCondition()] }
         return rule
     }
     func chooseConfiguration() {
-        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]; panel.title = "Import BIDSwiz or dcm2bids configuration"
+        let panel = NSOpenPanel(); panel.allowedContentTypes = [.json, .plainText]; panel.title = "Import BIDSwiz or dcm2bids JSON configuration"
         present(panel) { response in if response == .OK, let url = panel.url { self.loadConfiguration(url) } }
     }
     func loadConfiguration(_ url: URL) {
@@ -184,12 +332,22 @@ import Darwin
         let panel = NSSavePanel(); panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = config.name + ".bidswiz.json"
         if !configurationURL.isEmpty { panel.directoryURL = URL(fileURLWithPath: configurationURL).deletingLastPathComponent() }
+        let format = ConfigurationFormatPicker(panel: panel)
         present(panel) { response in
             guard response == .OK, let url = panel.url else { return }
             do {
                 let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                try encoder.encode(self.config).write(to: url, options: .atomic)
-                self.configurationURL = url.path; self.dirty = false; self.remember(url)
+                switch format.format {
+                case .dcm2bids:
+                    let external = try NativeDcm2BidsExport.make(self.config, workspace: self.workspace)
+                    try ExternalCommand.dcm2bids.save(encoder.encode(external), to: url, includeScript: format.script.state == .on)
+                case .heudiconv:
+                    let heuristic = try NativeHeuDiConvExport.make(self.config, workspace: self.workspace)
+                    try ExternalCommand.heudiconv.save(Data(heuristic.utf8), to: url, includeScript: format.script.state == .on)
+                case .native:
+                    try encoder.encode(self.config).write(to: url, options: .atomic)
+                    self.configurationURL = url.path; self.dirty = false; self.remember(url)
+                }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -200,7 +358,7 @@ import Darwin
             guard response == .OK, let url = panel.url else { return }
             self.workspace.outputDirectory = url.path
             if useAsDefault { self.config.defaultOutputDirectory = url.path; self.dirty = true }
-            for index in self.workspace.studies.indices { self.workspace.studies[index].confirmed = false }
+
             self.perform("suggest", title: "Suggesting unused participant labels…") { response in
                 if let workspace = response.workspace { self.workspace = workspace }; self.refresh()
             }
@@ -211,11 +369,8 @@ import Darwin
         else { panel.begin(completionHandler: completion) }
     }
     func convert() {
-        let converter = converterLocation
-        guard converter.isAvailable else {
-            error = "dcm2niix is unavailable. Open BIDSwiz → Settings… (Command-comma) and choose an executable, or install dcm2niix and use automatic discovery."; return
-        }
-        perform("convert", title: "Converting included series with dcm2niix…", extra: ["dcm2niixPath": converter.path]) { response in
+        let extra = importDirectory.map { ["cacheDirectory": $0.path] } ?? [:]
+        perform("convert", title: "Preparing BIDS output…", extra: extra) { response in
             self.message = response.message; self.conversionReport = response.report
             if let records = response.assessments { self.assessments = records }
         }

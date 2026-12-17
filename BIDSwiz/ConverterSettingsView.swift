@@ -10,6 +10,7 @@ import AppKit
 
 struct ConverterSettingsView: View {
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
+    @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
     @State private var refreshID = UUID()
     @State private var selectionError: String?
     @State private var version = ""
@@ -18,9 +19,18 @@ struct ConverterSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            Picker("BIDS version", selection: $bidsVersion) {
+                ForEach(NativeFilenameSchema.versions, id: \.self) { Text($0).tag($0) }
+            }
+            HStack {
+                Text("Filename rules are bundled for offline use.").foregroundStyle(.secondary)
+                Spacer()
+                if let url = URL(string: "https://bids-specification.readthedocs.io/en/v\(bidsVersion)/schema.json") {
+                    Link("Official schema JSON", destination: url)
+                }
+            }.font(.callout)
+            Divider()
             Label("dcm2niix", systemImage: "gearshape.2").font(.title2.bold())
-            Text("BIDSwiz uses your installed dcm2niix to convert included DICOM series into NIfTI images and JSON sidecars.")
-                .foregroundStyle(.secondary)
             GroupBox {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(executableOverride.isEmpty ? "Automatic discovery" : "Custom executable").font(.headline)
@@ -47,7 +57,7 @@ struct ConverterSettingsView: View {
                 if checkingVersion { ProgressView().controlSize(.small) }
             }
             if !version.isEmpty { Text(version).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-            Text("This preference applies to all protocols and is saved on this Mac. Changes apply to the next conversion.")
+            Text("These settings apply across protocols on this Mac.")
                 .font(.caption).foregroundStyle(.secondary)
         }.padding(24).frame(width: 560)
         .onChange(of: executableOverride) { version = "" }
