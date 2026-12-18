@@ -6,9 +6,9 @@
 
 Turn a folder of MRI DICOMs into a BIDS dataset you can inspect before you write a single file to your study directory. Drop a scan session into BIDSwiz, check what each series will be called, and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
 
-**[Download BIDSwiz v0.1.0 for macOS (ZIP)](https://github.com/pmolfese/BIDSwiz/releases/download/v0.1.0/BIDSwiz_010.zip)** · [All releases and release notes](https://github.com/pmolfese/BIDSwiz/releases)
+**[Download BIDSwiz v0.2.0 for macOS (ZIP)](https://github.com/pmolfese/BIDSwiz/releases/download/v0.2.0/BIDSwiz_020.zip)** · [All releases and release notes](https://github.com/pmolfese/BIDSwiz/releases)
 
-![BIDSwiz Review series showing a three-echo resting-state run, its reverse blips, volume counts, and the SeriesDescription rule that matches all three BOLD echoes](docs/images/review.png)
+![Review series with an arrow from the reverse-blip fieldmap to the resting-state run and a shared task label for its three echoes](docs/images/review.png)
 
 *Meet the Cedar Rest Pilot, a fictional study used throughout this tour. All study labels, scan descriptions, and paths are synthetic. Only the three center slices in the scan preview come from an example EPI.*
 
@@ -43,22 +43,17 @@ open .build/BIDSwiz.app
 
 </details>
 
-**Review what you acquired.** Each row shows a series, its volume count, and its inclusion status. In **Match scans**, one rule can pick up every echo of a resting-state run. In **Name files**, give the run a task label such as `rest`. BIDSwiz keeps the echoes distinct. Choose **Exclude** in the rule to exclude matching scans. For a one-time exclusion, select one or more rows and right-click **Exclude series** or press Delete. The rows stay in the list.
+**Review what you acquired.** Each row shows a series, its volume count, and its inclusion status. Select an echo group to edit its shared filename labels. In **Match scans**, one rule can pick up every echo of a resting-state run. In **Name files**, give the run a task label such as `rest`. BIDSwiz keeps the echoes distinct. Choose **Exclude** in the rule to exclude matching scans. For a one-time exclusion, select one or more rows and right-click **Exclude series** or press Delete. The rows stay in the list.
 
-Click the **eye** beside a series to see the center of its first volume in three planes. It’s a quick way to check which scan you’re labeling.
+Click the **eye** beside a series to see the center of its first volume in three planes. Use the eye on an echo group to compare its echoes side by side.
 
 <img src="docs/images/scan-preview.png" width="550" alt="Native scan preview with three grayscale EPI center slices in the X, Y, and Z voxel directions">
 
-**Bring the recordings along.** The optional **Physiology** step picks up supported GE ECG and respiration `.1D` files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Detected recordings are selected for export by default. Select a BOLD acquisition on the left to check its recordings, start time, and output filenames. Choose the corresponding BOLD acquisition for an unassigned recording. BIDSwiz uses its Review labels and assigns distinct run numbers automatically when needed. BIDSwiz reads the rate from a BIDS sidecar or estimates it from the sample count and scan duration. You can override the rate and trim samples from either end. One recording can accompany all echoes of that run.
+**Bring the recordings along.** The optional **Physiology** step picks up supported GE ECG and respiration `.1D` files in the DICOM folder. Or choose **Add physiology…** in Review and drop in recordings later, including BIDS-formatted eye tracking. Detected recordings are selected for export by default. Select a recording to check its acquisition, start time, and output filename. Use **Override run assignment…** to choose any imported acquisition. BIDSwiz uses its Review labels and assigns distinct run numbers automatically when needed. BIDSwiz reads the rate from a BIDS sidecar or estimates it from the sample count and scan duration. You can override the rate and trim samples from either end. One recording can accompany all echoes of that run.
 
-<details>
-<summary>See the Physiology panel</summary>
+![Physiology showing the cardiac and respiratory recordings linked to the three-echo run, with controls for acquisition and start offset](docs/images/physiology.png)
 
-![Physiology panel showing two acquisitions whose recordings match the same filename, and run and acquisition fields for the selected four-echo series](docs/images/physiology.png)
-
-</details>
-
-**Check the blip pairing.** In **Fieldmap associations**, read each row from its correction source to its target scan. Pairings are grouped by target run. Use the pencil to change either scan or echo, then choose **Save** to apply the correction to this import. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
+**Check the blip pairing.** In **Review series**, connect the rings beside a fieldmap and its target run. An arrow shows which run the fieldmap corrects. In **Fieldmap associations**, read each row from its correction source to its target scan. Pairings are grouped by target run. Use the pencil to change either scan or echo, then choose **Save** to apply the correction to this import. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
 
 ![Fieldmap associations grouped by target run, with a pencil beside each source and target echo pairing](docs/images/associations.png)
 
@@ -67,7 +62,7 @@ Click the **eye** beside a series to see the center of its first volume in three
 <details>
 <summary>See the Output panel</summary>
 
-![Output panel with participant 017, session 01, and the planned anatomical, fieldmap, and functional files](docs/images/output.png)
+![Output for participant 017, session 01, showing two recordings selected for export and the planned NIfTI filenames](docs/images/output.png)
 
 </details>
 
