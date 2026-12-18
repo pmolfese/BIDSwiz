@@ -21,7 +21,7 @@ if [[ ${1:-} == --ui ]]; then
   app_sources=(BIDSwiz/**/*.swift)
   xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/module-cache \
     -import-objc-header BIDSwiz/Shared/BIDSwiz-Bridging-Header.h \
-    ${app_sources:#BIDSwiz/App/MyApp.swift} tests/ReviewNavigationTests.swift tests/CacheLifecycleTests.swift \
+    ${app_sources:#BIDSwiz/App/MyApp.swift} BIDSwizTests/Fixtures/{ReviewFixture,ImageFixture}.swift tests/ReviewNavigationTests.swift tests/CacheLifecycleTests.swift \
     -lz -o .build/review-navigation-tests
   .build/review-navigation-tests --cache-lifecycle
   .build/review-navigation-tests

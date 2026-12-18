@@ -31,8 +31,6 @@ enum NativeRules {
             entities["dir"] = directions.first!.uppercased()
             notes.append("dir is a filename label only; PhaseEncodingDirection must come from verified metadata.")
         }
-        let band = diffusionBand(series)
-        let gradientReference = band == "singleband" && series.reviewedGradients != .absent
         let fieldmap = has("\\b(fmap|fieldmap|field map|field mapping|blips?|topup|pepolar)\\b", text)
         let reverseEPI = !directions.isEmpty && has("\\b(se epi|spin echo|ep2d se)\\b", text)
         var type = "", suffix = "", reason = ""
@@ -43,11 +41,12 @@ enum NativeRules {
             else if reverseEPI || has("\\b(blips?|topup|pepolar|epi)\\b", text) { suffix = "epi" }
             else { notes.append("Choose the fieldmap subtype; a generic GRE/fieldmap label does not establish it.") }
             notes.append("Review source/target associations and required fieldmap metadata.")
-        } else if (band != nil && series.reviewedGradients != .absent) || has("\\b(dwi|dti|diff|diffusion)(?=\\b|[0-9])", text) {
+        } else if has("\\b(dwi|dti|diff|diffusion)(?=\\b|[0-9])", text) {
             if has("\\b(adc|fa|trace|tracew|tensor)\\b", text) || (series.headers["ImageType"] ?? "").contains("DERIVED") {
                 return AssignmentSuggestion(summary: "Derived diffusion image — review for exclusion", reason: "Diffusion naming with derived-image evidence.", notes: ["Inspect the image type before excluding vendor-derived maps from raw BIDS."], recommendedAction: "exclude")
             }
             type = "dwi"
+            let gradientReference = diffusionBand(series) == "singleband" && series.reviewedGradients != .absent
             let reference = has(#"\b(sb[- ]?ref|single[- ]?band (ref|reference))\b"#, text)
             suffix = reference && !gradientReference ? "sbref" : "dwi"
             reason = gradientReference ? "Single-band diffusion acquisition with gradient files" : "DWI / DTI / diffusion naming"
@@ -121,7 +120,7 @@ enum NativeRules {
         }
         if let task = series.headers["TaskName"], label(task) { values["task"] = task }
         if let agent = series.headers["ContrastBolusAgent"], label(agent) { values["ce"] = agent }
-        if let echo = series.multiEchoIndex { values["echo"] = String(echo) }
+        if let echo = series.echoIndex { values["echo"] = String(echo) }
         if values["dir"] == nil, let pe = series.headers["PhaseEncodingDirection"], ["i","i-","j","j-","k","k-"].contains(pe) {
             values["dir"] = pe.replacingOccurrences(of: "-", with: "neg")
         }
@@ -162,7 +161,7 @@ enum NativeRules {
            output.entities["part"] == nil, let component = values["part"], ["phase", "real", "imag"].contains(component) {
             output.entities["part"] = component
         }
-        if !GREFieldmaps.matches(output), output.entities["echo"] == nil, let echo = series.multiEchoIndex { output.entities["echo"] = String(echo) }
+        if !GREFieldmaps.matches(output), output.entities["echo"] == nil, let echo = series.echoIndex { output.entities["echo"] = String(echo) }
         return output
     }
 
@@ -256,7 +255,7 @@ enum NativeRules {
             }
             var record = SeriesAssessment(id: series.id, status: "Needs review", issues: [], matchedRuleIDs: rules.map(\.id), preview: "", ruleID: rule?.id, ruleName: rule?.name, output: template.map { resolve($0, for: series, values: values[index], schema: schema) }, reviewSteps: [])
             var steps: [ReviewStep] = []
-            if conflict {
+            if conflict && series.override == nil {
                 steps.append(step("conflicting-rules", "Matching rules assign different outcomes.", "Edit the criteria so these rules no longer conflict: " + rules.map(\.name).joined(separator: ", ") + ". Run numbering resolves repeated scans, but cannot choose a datatype or rule for you.", "rules", "Review matching rules"))
             } else if let rule {
                 record.status = rule.action == "exclude" ? "Excluded" : "Included"
@@ -268,23 +267,24 @@ enum NativeRules {
                 }
                 if series.override == nil, rule.action == "include", let suggestion = series.suggestion?.output, !suggestion.suffix.isEmpty,
                    (suggestion.datatype != rule.output.datatype || suggestion.suffix != rule.output.suffix) {
-                    steps.append(step("role-mismatch", "Header naming suggests \(suggestion.datatype)/\(suggestion.suffix), but the rule assigns \(rule.output.datatype)/\(rule.output.suffix).", "Check this rule's header criteria and assignment. A ProtocolName shared across the study can match unrelated scans; use SeriesDescription to distinguish them. Include acknowledges the current assignment if it is intentional.", "rules", "Review rule assignment", blocking: series.decision != "include"))
+                    steps.append(step("role-mismatch", "Header naming suggests \(suggestion.datatype)/\(suggestion.suffix), but the rule assigns \(rule.output.datatype)/\(rule.output.suffix).", "The matched rule determines the output. You can edit its assignment in Name files.", "datatype", "View rule assignment", blocking: false))
                 }
             } else if record.output == nil {
                 steps.append(step(blocked ? "blocked-rule" : "missing-rule", blocked ? "An imported rule needs repair." : "This series does not have a BIDS assignment yet.", blocked ? "Open Configuration Settings, repair the disabled rule and acknowledge the migration notes." : "Choose the datatype and suffix below, then press Return to apply the rule.", blocked ? "rules" : "next", blocked ? "Repair imported rules" : "Complete assignment"))
             }
-            if rule == nil, !conflict, !blocked, record.output != nil {
+            if rule == nil, series.override != nil || (!conflict && !blocked), record.output != nil {
                 record.status = "Included"
                 if !series.warnings.isEmpty && series.decision != "include" {
                     steps.append(step("header-warning", "Inspect the acquisition warnings.", series.warnings.joined(separator: "\n"), "evidence", "Inspect header evidence"))
                 }
             }
-            if let echo = series.multiEchoIndex, let assigned = record.output?.entities["echo"], Int(assigned) != echo {
+            if let echo = series.echoIndex, let assigned = record.output?.entities["echo"], Int(assigned) != echo {
                 steps.append(step("echo-index", "This image is echo \(echo).", "Use * for echo to resolve every matched image separately.", "echo", "Edit echo"))
             }
             if series.decision == "include", record.output != nil, !conflict { record.status = "Included" }
             if record.status == "Excluded" && series.decision != "include" { steps = [] }
             else if let output = record.output { steps += problems(output, schema: schema) }
+            if let output = record.output { steps = steps.map { $0.reviewed(by: series, for: output) } }
             if steps.contains(where: \.blocking) { record.status = "Needs review" }
             if series.decision == "exclude" { record.status = "Excluded" }
             if record.status == "Excluded" { steps = [] }
@@ -312,10 +312,10 @@ enum NativeRules {
                 do {
                     effective = try gradients.effective(local: local, stem: records[i].previewStem, output: workspace.outputDirectory, volumes: series.volumeCount ?? 0)
                 } catch { effective = .invalid(error.localizedDescription) }
-                if let issue = role.issue(effective) {
+                if let output = records[i].output, let issue = role.issue(effective)?.reviewed(by: series, for: output) {
                     records[i].reviewSteps?.append(issue)
                     records[i].issues.append(issue.title)
-                    records[i].status = "Needs review"
+                    if issue.blocking { records[i].status = "Needs review" }
                 }
             }
 
@@ -340,7 +340,7 @@ enum NativeRules {
                     issue = step("bold-evidence", "Could not check BOLD timing. " + error.localizedDescription,
                                  "Check the cached scan and destination sidecars, then refresh the review.", "evidence", "Inspect header evidence")
                 }
-                if let issue {
+                if let output = records[i].output, let issue = issue?.reviewed(by: series, for: output) {
                     records[i].reviewSteps?.append(issue)
                     records[i].issues.append(issue.title)
                     if issue.blocking { records[i].status = "Needs review" }
@@ -390,8 +390,8 @@ enum NativeRules {
 
         init(_ path: String) {
             directory = (path as NSString).deletingLastPathComponent
-            labels = Set((path as NSString).lastPathComponent.split(separator: "_").filter {
-                !$0.hasPrefix("echo-") && !$0.hasPrefix("part-") && !$0.hasPrefix("run-")
+            labels = Set((path as NSString).lastPathComponent.split(separator: "_").dropLast().filter {
+                !$0.hasPrefix("echo-") && !$0.hasPrefix("part-") && !$0.hasPrefix("run-") && !$0.hasPrefix("recording-")
             })
         }
 
@@ -458,6 +458,7 @@ enum NativeRules {
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
         let studies = Dictionary(uniqueKeysWithValues: workspace.studies.map { ($0.id, $0) })
         let linked = includeRecordings ? Set((workspace.physiology ?? []).map(\.acquisitionID)) : []
+        let manual = includeRecordings ? Set((workspace.physiology ?? []).filter { $0.manualAssignment == true }.map(\.acquisitionID)) : []
         var recordingScopes = Set<RecordingScope>()
         var groups: [String: [Int]] = [:]
         var echoBases = Set<String>()
@@ -469,7 +470,7 @@ enum NativeRules {
             let base = stem(study, output, order: order)
             groups[base, default: []].append(i)
             if output.entities["echo"] != nil { echoBases.insert(base) }
-            if output.suffix == "bold", linked.contains(series.acquisitionID) {
+            if (output.suffix == "bold" && linked.contains(series.acquisitionID)) || manual.contains(series.acquisitionID) {
                 recordingScopes.insert(RecordingScope(base))
             }
         }

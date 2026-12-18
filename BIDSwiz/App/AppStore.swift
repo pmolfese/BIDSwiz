@@ -66,6 +66,8 @@ final class ImportCache {
 }
 
 @MainActor final class AppStore: ObservableObject {
+    weak var associationUndoManager: UndoManager?
+    var associationRevision = 0
     @Published var workspace = ImportWorkspace()
     @Published var config = ProtocolConfiguration()
     @Published var assessments: [SeriesAssessment] = []
@@ -98,9 +100,30 @@ final class ImportCache {
     var converterLocation: NativeConverterLocation { .resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "") }
     var converterUnavailable: Bool { !converterLocation.isAvailable }
 
+    @discardableResult
+    func restorePair(_ id: String) -> Bool {
+        guard let edit = workspace.associationPairEdits?.first(where: { $0.id == id }) else { return false }
+        var restored = workspace
+        restored.associationPairEdits?.removeAll { $0.id == id }
+        // Another row may have been moved into the original pairing since this edit.
+        let board = AssociationPairings(restored, config, assessments)
+        let pairs = board.runs.flatMap(\.pairs)
+        if let original = pairs.first(where: {
+            $0.id.owner == edit.owner && $0.id.group == edit.originalGroupID && $0.target == edit.originalTargetID
+        }), pairs.contains(where: { $0.id != original.id && $0.target == original.target && $0.sources == original.sources }) {
+            error = "Another association already uses the original pairing. Edit that row before restoring this one."
+            return false
+        }
+        workspace = restored
+        return true
+    }
+
     func removeAssociation(_ entry: AssociationEntry) {
         var dismissed = workspace.dismissedAutomaticAssociationIDs ?? []
         switch entry.id {
+        case .edited(let id):
+            restorePair(id)
+            return
         case .automatic(let id):
             dismissed.insert(id)
             workspace.dismissedAutomaticAssociationIDs = dismissed
@@ -116,9 +139,14 @@ final class ImportCache {
         automaticWorkspace.autoAssociateBlips = true
         for candidate in NativeConversion.associationEntries(automaticWorkspace, config, assessments) {
             guard case .automatic(let id) = candidate.id else { continue }
-            if entry.groups.contains(where: {
-                Set($0.sourceIDs) == candidate.sourceIDs && Set($0.targetIDs) == candidate.targetIDs
-            }) { dismissed.insert(id) }
+            let removed = Set(entry.groups.filter { Set($0.sourceIDs) == candidate.sourceIDs }.flatMap(\.targetIDs))
+                .intersection(candidate.targetIDs)
+            if !removed.isEmpty && removed == candidate.targetIDs { dismissed.insert(id) }
+            else if !removed.isEmpty {
+                var hidden = workspace.dismissedAutomaticTargets ?? [:]
+                hidden[id, default: []].formUnion(removed)
+                workspace.dismissedAutomaticTargets = hidden
+            }
         }
         workspace.dismissedAutomaticAssociationIDs = dismissed
     }
@@ -177,8 +205,9 @@ final class ImportCache {
     }
 
     func refresh(completion: (() -> Void)? = nil) {
+        let revision = associationRevision
         perform("assess", title: "Checking rules…") { response in
-            self.assessments = response.assessments ?? []
+            self.assessments = revision == self.associationRevision ? response.assessments ?? [] : NativeRules.assess(self.workspace, self.config)
             completion?()
         }
     }
@@ -238,7 +267,9 @@ final class ImportCache {
                 "dcm2niixPath": converterLocation.path,
                 "outputDirectory": workspace.outputDirectory]) { response in
             if var workspace = response.workspace {
+                workspace.gePhysioOffset = self.workspace.gePhysioOffset
                 workspace.bidsVersion = self.workspace.bidsVersion
+                self.associationUndoManager?.removeAllActions(withTarget: self)
                 self.importCache = cache
                 self.physiologyRequested = false
                 self.workspace = workspace
@@ -254,11 +285,15 @@ final class ImportCache {
         update(&workspace.series[index]); refresh()
     }
     var selectedFilenameFields: [String] {
-        let rows = assessments.filter { selectedSeriesIDs.contains($0.id) }
-        guard !rows.isEmpty, rows.count == selectedSeriesIDs.count, let schema = workspace.filenameSchema else { return [] }
+        filenameFields(for: selectedSeriesIDs)
+    }
+
+    func filenameFields(for ids: Set<String>) -> [String] {
+        let rows = assessments.filter { ids.contains($0.id) }
+        guard !rows.isEmpty, rows.count == ids.count, let schema = workspace.filenameSchema else { return [] }
         let rules = rows.compactMap { $0.output.flatMap(schema.rule(for:)) }
         guard rules.count == rows.count else { return [] }
-        return ["task", "acq", "dir", "part", "rec", "ce"].filter { key in
+        return ["task", "acq", "dir", "part", "rec", "ce", "run"].filter { key in
             rules.allSatisfy { $0.entities[key] != nil }
         }
     }
@@ -330,6 +365,7 @@ final class ImportCache {
             let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url))
             perform("importConfig", title: "Importing configuration…", extra: ["data": object]) { response in
                 guard let config = response.config else { return }
+                self.associationUndoManager?.removeAllActions(withTarget: self)
                 self.config = config; self.configurationURL = url.path
                 self.dirty = !(response.notices ?? []).isEmpty
                 self.importWarnings = response.notices ?? []
@@ -349,6 +385,7 @@ final class ImportCache {
     }
     func newConfiguration() {
         guard allowDiscardConfig() else { return }
+        associationUndoManager?.removeAllActions(withTarget: self)
         config = ProtocolConfiguration(); configurationURL = ""; dirty = false; refresh()
     }
     func saveConfiguration(_ format: ConfigurationFormat) {

@@ -17,8 +17,8 @@ enum NativeBlipAssociations {
             .joined(separator: " ")
     }
 
-    static func match(_ workspace: ImportWorkspace, records: [SeriesAssessment], existing: [ScanAssociation], matchEchoes: Bool) -> [ScanAssociation] {
-        let included = Dictionary(uniqueKeysWithValues: records.filter(\.availableForAssociation).map { ($0.id, $0) })
+    static func match(_ workspace: ImportWorkspace, eligible: [SeriesAssessment], existing: [ScanAssociation], matchEchoes: Bool) -> [ScanAssociation] {
+        let included = Dictionary(uniqueKeysWithValues: eligible.map { ($0.id, $0) })
         let reserved = Set(existing.flatMap { $0.targetIDs + $0.sourceIDs })
         let available = workspace.series.filter { !reserved.contains($0.id) }
         let sources = available.filter { row in
@@ -27,7 +27,7 @@ enum NativeBlipAssociations {
         }
         func echo(_ row: DICOMSeries) -> Int? {
             guard matchEchoes else { return nil }
-            return row.multiEchoIndex ?? included[row.id]?.output?.entities["echo"].flatMap(Int.init)
+            return row.echoIndex ?? included[row.id]?.output?.entities["echo"].flatMap(Int.init)
         }
         let families = Dictionary(grouping: sources) { row in
             row.acquisitionID + (echo(row).map { "/echo-\($0)" } ?? "")

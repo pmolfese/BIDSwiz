@@ -18,6 +18,10 @@ struct RuleMatchingTests {
         #expect(NativeRules.assess(workspace, config)[0].status == "Included")
         config.rules[last].output.suffix = "T2w"
         #expect(NativeRules.assess(workspace, config)[0].status == "Needs review")
+        var overridden = workspace
+        overridden.series[0].override = BIDSAssignment(datatype: "anat", suffix: "FLAIR")
+        let selected = NativeRules.assess(overridden, config)[0]
+        #expect(selected.status == "Included" && selected.output?.suffix == "FLAIR")
     }
 
     @Test("Matching defaults to AND and preserves OR across save and reload")
@@ -43,12 +47,15 @@ struct RuleMatchingTests {
         #expect(guess?.output?.suffix == suffix)
     }
 
-    @Test("A broad T1 mapping flags a T2 acquisition for review")
+    @Test("A broad T1 mapping includes a T2-named acquisition with an advisory")
     func broadMapping() {
         let (workspace, _) = ReviewFixture.anatomicalStudy()
         let config = ProtocolConfiguration(rules: [MappingRule(conditions: [
             MatchCondition(field: "ProtocolName", value: "SHARED_STUDY_PROTOCOL")
         ])])
-        #expect(NativeRules.assess(workspace, config)[2].status == "Needs review")
+        let record = NativeRules.assess(workspace, config)[2]
+        #expect(record.status == "Included")
+        #expect(record.output?.suffix == "T1w")
+        #expect(record.reviewSteps?.contains { $0.id == "role-mismatch" && !$0.blocking } == true)
     }
 }

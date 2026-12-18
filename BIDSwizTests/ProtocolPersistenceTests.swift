@@ -35,7 +35,8 @@ struct ProtocolPersistenceTests {
         let target = try #require(fixture.targets.first)
         let timing = target.settings(defaults)
         #expect(timing.frequency == 50)
-        #expect(timing.start == nil)
+        #expect(defaults.start == nil)
+        #expect(timing.start == -2.5)
     }
 
     @Test("Same-header OR conditions survive dcm2bids migration")

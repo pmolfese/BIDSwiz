@@ -50,6 +50,7 @@ struct AppSettingsView: View {
 struct ConverterSettingsView: View {
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
+    @AppStorage(NativePhysiology.GEOffset.preferenceKey) private var gePhysioOffset = NativePhysiology.GEOffset.defaultText
     @AppStorage(PhysiologyView.preferenceKey) private var alwaysShowPhysiology = false
     @AppStorage(AppUpdateChecker.launchPreferenceKey) private var checkForUpdatesOnLaunch = false
     @State private var refreshID = UUID()
@@ -76,6 +77,18 @@ struct ConverterSettingsView: View {
             Toggle("Always show the Physiology tab", isOn: $alwaysShowPhysiology)
             Text("The tab also appears when a study contains recordings or you choose Add physiology in Review.")
                 .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("GE physiology start offset (s)")
+                TextField("Seconds", text: $gePhysioOffset)
+                    .textFieldStyle(.roundedBorder).frame(width: 84)
+                    .accessibilityLabel("Default GE physiology start offset in seconds")
+            }
+            if !gePhysioOffset.isEmpty && NativePhysiology.GEOffset.seconds(gePhysioOffset) == nil {
+                Text("Enter a finite number of seconds, such as -2.5.").font(.caption).foregroundStyle(.orange)
+            } else {
+                Text("For raw GE ECG and respiration, relative to the first saved volume. Clear to enter offsets in Physiology.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Divider()
             Label("dcm2niix", systemImage: "gearshape.2").font(.title2.bold())
             GroupBox {

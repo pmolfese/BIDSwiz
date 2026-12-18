@@ -58,9 +58,9 @@ Click the **eye** beside a series to see the center of its first volume in three
 
 </details>
 
-**Check the blip pairing.** In **Fieldmap associations**, select a link to highlight the correction source and the scan it applies to. Here, the reverse-blip echo 2 corrects BOLD echo 2. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
+**Check the blip pairing.** In **Fieldmap associations**, read each row from its correction source to its target scan. Pairings are grouped by target run. Use the pencil to change either scan or echo, then choose **Save** to apply the correction to this import. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
 
-![Fieldmap associations panel with the automatic echo 2 link selected and its correction source and BOLD target highlighted](docs/images/associations.png)
+![Fieldmap associations grouped by target run, with a pencil beside each source and target echo pairing](docs/images/associations.png)
 
 **See the filenames before export.** Set the participant and optional session in **Output**. Check paths such as `sub-017_ses-01_task-rest_echo-2_bold.nii.gz`, or click the info button to see how a name follows the selected BIDS schema. **Finalize BIDS export** writes the included images, sidecars, and selected recordings. A second visit for the same participant keeps their existing row and custom columns in `participants.tsv`.
 

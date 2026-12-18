@@ -69,6 +69,7 @@ private extension NativePhysiology.OnsetSuggestion {
     var explanation: String {
         switch source {
         case .sidecar: return "The recording’s JSON sidecar specifies StartTime of " + String(seconds) + " s."
+        case .gePreference: return "Using the GE start offset from Settings (" + String(seconds) + " s)."
         case .protocolDefault: return "The protocol specifies a default offset of " + String(seconds) + " s."
         case .pairedChannel(let channel): return channel + " has an entered offset of " + String(seconds) + " s for this capture. Verify that both channels began together."
         }

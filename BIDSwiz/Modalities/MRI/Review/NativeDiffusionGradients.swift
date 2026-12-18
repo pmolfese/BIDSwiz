@@ -82,7 +82,7 @@ enum GradientRole {
     init?(_ output: BIDSAssignment?) {
         switch (output?.datatype, output?.suffix) {
         case ("dwi", "dwi"): self = .diffusion
-        case ("dwi", "sbref"), ("func", "sbref"): self = .reference
+        case ("dwi", "sbref"): self = .reference
         case ("fmap", "epi"): self = .epi
         default: return nil
         }

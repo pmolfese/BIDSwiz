@@ -8,7 +8,9 @@
 import SwiftUI
 import AppKit
 
-struct AssociationsView: View {
+struct AssociationManager: View {
+    @Environment(\.dismiss) private var dismiss
+    let creating: Bool
     @ObservedObject var store: AppStore
     @State private var sources: Set<String> = []
     @State private var targets: Set<String> = []
@@ -16,7 +18,7 @@ struct AssociationsView: View {
     @State private var reusable = true
     @State private var selectedID: AssociationEntry.ID?
     var included: [DICOMSeries] {
-        let ids = Set(store.assessments.filter(\.availableForAssociation).map(\.id))
+        let ids = Set(store.assessments.filter { $0.availableForAssociation(inReview: true) }.map(\.id))
         return store.workspace.series.filter { ids.contains($0.id) }
     }
 
@@ -29,54 +31,47 @@ struct AssociationsView: View {
         let missingRules = reusable ? sources.union(targets).subtracting(rulesBySeries.keys) : []
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Fieldmap associations").font(.largeTitle.bold())
-                Toggle("Automatically associate matching blips and runs", isOn: Binding(
-                    get: { store.workspace.autoAssociateBlips != false },
-                    set: { store.workspace.autoAssociateBlips = $0 }
-                ))
-                if store.workspace.autoAssociateBlips != false {
-                    Picker("Multi-echo correction", selection: Binding(
-                        get: { store.config.matchBlipEchoes },
-                        set: { store.config.matchBlipEchoes = $0; store.dirty = true }
-                    )) {
-                        Text("Match corresponding echoes").tag(true)
-                        Text("Share one estimate across echoes").tag(false)
-                    }.fixedSize()
-                    .help("Match corresponding echoes links each blip to scans with the same echo number. Share one estimate links the blip echoes together to correct all target echoes.")
+                HStack {
+                    Text(creating ? "New association" : "Manage associations").font(.title2.bold())
+                    Spacer()
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                 }
-                if entries.isEmpty {
-                    Text("No associations. Choose correction sources and their target scans below.").foregroundStyle(.secondary)
-                } else {
-                    Table(entries, selection: $selectedID) {
-                        TableColumn("Association") { entry in Text(entry.name) }
-                        TableColumn("Type") { entry in Text(entry.id.scope) }.width(120)
-                        TableColumn("Sources") { entry in Text(String(entry.sourceIDs.count)) }.width(65)
-                        TableColumn("Targets") { entry in Text(String(entry.targetIDs.count)) }.width(65)
-                    }
-                    .frame(height: CGFloat(min(entries.count, 6)) * 28 + 36)
-                    .onDeleteCommand {
-                        if store.page == "Fieldmap associations", let selected { remove(selected) }
+                if !creating {
+                    if entries.isEmpty {
+                        Text("No associations in this import.").foregroundStyle(.secondary)
+                    } else {
+                        Table(entries, selection: $selectedID) {
+                            TableColumn("Association") { entry in Text(entry.name) }
+                            TableColumn("Type") { entry in Text(entry.id.scope) }.width(120)
+                            TableColumn("Sources") { entry in Text(String(entry.sourceIDs.count)) }.width(65)
+                            TableColumn("Targets") { entry in Text(String(entry.targetIDs.count)) }.width(65)
+                        }
+                        .frame(height: CGFloat(min(entries.count, 6)) * 28 + 36)
+                        .onDeleteCommand {
+                            if store.page == "Fieldmap associations", let selected { remove(selected) }
+                        }
                     }
                 }
                 if let selected {
                     HStack {
                         Text(selected.name).font(.headline)
                         Spacer()
-                        Button("New association") { selectedID = nil }
-                        Button(selected.id.scope == "Protocol recipe" ? "Delete recipe" : "Delete association") { remove(selected) }
+                        Button(actionName(selected)) { remove(selected) }
                     }
                     if let issue = selected.issue { Text(issue).foregroundStyle(.orange) }
                     if case .recipe(let id) = selected.id, let recipe = store.config.associationRules.first(where: { $0.id == id }) {
                         Text(ruleNames(recipe.sourceRuleIDs) + " → " + ruleNames(recipe.targetRuleIDs)).foregroundStyle(.secondary)
                     }
-                } else {
+                } else if creating {
                     HStack { TextField("Association name", text: $name); Toggle("Save as protocol recipe", isOn: $reusable) }
                 }
-                HStack(alignment: .top, spacing: 16) {
-                    selection("Correction sources", draft: $sources, members: selected?.sourceIDs, missingRules: missingRules)
-                    selection("Target scans", draft: $targets, members: selected?.targetIDs, missingRules: missingRules)
+                if creating || selected != nil {
+                    HStack(alignment: .top, spacing: 16) {
+                        selection("Correction sources", draft: $sources, members: selected?.sourceIDs, missingRules: missingRules)
+                        selection("Target scans", draft: $targets, members: selected?.targetIDs, missingRules: missingRules)
+                    }
                 }
-                if selected == nil {
+                if creating {
                     HStack {
                         if missingRules.isEmpty {
                             Text(reusable ? "Apply these rules within each matching study." : "Link these scans in this import.")
@@ -92,12 +87,21 @@ struct AssociationsView: View {
                     }
                 }
             }.padding(24)
-        }.textFieldStyle(.roundedBorder)
+        }.textFieldStyle(.roundedBorder).frame(width: 820, height: 440)
+    }
+
+    private func actionName(_ entry: AssociationEntry) -> String {
+        switch entry.id {
+        case .edited: "Restore original pairing"
+        case .recipe: "Delete recipe"
+        default: "Delete association"
+        }
     }
 
     private func remove(_ entry: AssociationEntry) {
         selectedID = nil
-        store.removeAssociation(entry)
+        store.changeAssociations("Remove Association") { store.removeAssociation(entry) }
+        store.refresh()
     }
 
     private func selection(_ title: String, draft: Binding<Set<String>>, members: Set<String>?, missingRules: Set<String>) -> some View {
@@ -151,10 +155,17 @@ struct AssociationsView: View {
             guard sources.union(targets).isSubset(of: rulesBySeries.keys) else { return }
             let sourceRules = Set(sources.compactMap { rulesBySeries[$0] })
             let targetRules = Set(targets.compactMap { rulesBySeries[$0] })
-            store.config.associationRules.append(AssociationRecipe(name: name, sourceRuleIDs: sourceRules.sorted(), targetRuleIDs: targetRules.sorted()))
+            store.changeAssociations("Add Association Recipe") {
+                store.config.associationRules.append(AssociationRecipe(name: name, sourceRuleIDs: sourceRules.sorted(), targetRuleIDs: targetRules.sorted()))
+            }
             store.dirty = true
-        } else { store.workspace.associations.append(ScanAssociation(name: name, sourceIDs: sources.sorted(), targetIDs: targets.sorted())) }
-        sources = []; targets = []
+        } else {
+            store.changeAssociations("Add Association") {
+                store.workspace.associations.append(ScanAssociation(name: name, sourceIDs: sources.sorted(), targetIDs: targets.sorted()))
+            }
+        }
+        dismiss()
+        store.refresh()
     }
 }
 
@@ -197,7 +208,7 @@ struct OutputView: View {
                             } else {
                                 Text("\(targets.count) of \(recordings.count) recordings will be exported.")
                                 if targets.count < recordings.count {
-                                    Text("Recordings assigned to scans outside the included BOLD runs are skipped.").foregroundStyle(.secondary)
+                                    Text("Only recordings linked to an included output are exported.").foregroundStyle(.secondary)
                                 }
                                 if !targets.isEmpty {
                                     DisclosureGroup("Planned recording files") {
@@ -220,7 +231,7 @@ struct OutputView: View {
                     HStack(alignment: .top) {
                         StatusBadge(status: record.status).frame(width: 110, alignment: .leading)
                         if let series {
-                            ScanPreviewButton(series: series)
+                            ScanPreviewButton(scans: [series])
                         }
                         Text(record.preview.isEmpty ? "Mapping needed" : record.preview).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                         if !record.preview.isEmpty, let series {

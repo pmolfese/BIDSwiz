@@ -10,6 +10,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.scenePhase) private var scenePhase
@@ -22,6 +23,7 @@ struct ContentView: View {
     }
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
     @State private var dropTargeted = false
+    @AppStorage(NativePhysiology.GEOffset.preferenceKey) private var gePhysioOffset = NativePhysiology.GEOffset.defaultText
     @AppStorage(PhysiologyView.preferenceKey) private var alwaysShowPhysiology = false
     private var showsPhysiology: Bool {
         alwaysShowPhysiology || store.physiologyRequested || store.workspace.physiology?.isEmpty == false
@@ -129,7 +131,8 @@ struct ContentView: View {
                         .buttonStyle(.borderedProminent).disabled(!store.canConvert)
                 }
             }.padding(12).background(.bar)
-        }.frame(minWidth: 1120, minHeight: 720).disabled(store.busy)
+        }.background(AssociationWindow(store: store, manager: undoManager).frame(width: 0, height: 0))
+        .frame(minWidth: 1120, minHeight: 720).disabled(store.busy)
         .task(id: scenePhase) {
             if scenePhase == .active { await recentProtocols.pruneMissing() }
         }
@@ -137,7 +140,10 @@ struct ContentView: View {
             if !steps.contains(store.page) { store.page = store.workspace.series.isEmpty ? "Import" : "Review series" }
         }
         .onChange(of: bidsVersion, initial: true) { _, _ in syncSchema() }
-        .onChange(of: store.busy) { _, busy in if !busy { syncSchema() } }
+        .onChange(of: gePhysioOffset, initial: true) { _, _ in syncPhysioOffset() }
+        .onChange(of: store.busy) { _, busy in
+            if !busy { syncPhysioOffset(); syncSchema() }
+        }
         .overlay { if dropTargeted && store.page != "Physiology" { RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor, lineWidth: 4).padding(5).allowsHitTesting(false) } }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             guard !store.busy, store.page != "Physiology" else { return false }
@@ -166,6 +172,12 @@ struct ContentView: View {
             Button("Done") { store.message = nil }
         } message: { Text(store.message ?? "") }
     }
+    private func syncPhysioOffset() {
+        if !store.busy, store.workspace.gePhysioOffset != gePhysioOffset {
+            store.workspace.gePhysioOffset = gePhysioOffset
+        }
+    }
+
     private func syncSchema() {
         guard !store.busy, store.workspace.targetBIDSVersion != bidsVersion else { return }
         store.workspace.bidsVersion = bidsVersion
@@ -222,10 +234,11 @@ struct ReviewView: View {
     @ObservedObject var store: AppStore
     let showAddPhysiology: Bool
     var body: some View {
+        let outline = ReviewOutline(store.workspace.series, store.assessments)
         HSplitView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 5) { Text("Review series").font(.title2.bold()); Text("\(store.workspace.series.count) series · \(store.workspace.studies.count) studies").foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 5) { Text("Review series").font(.title2.bold()); Text("\(outline.roots.count) acquisitions · \(store.workspace.series.count) images").foregroundStyle(.secondary) }
                     Spacer()
                     if showAddPhysiology { Button("Add physiology…") { store.revealPhysiology() } }
                     Button("Exclude") { store.setDecision("exclude", for: store.selectedSeriesIDs) }.disabled(store.selectedSeriesIDs.isEmpty)
@@ -239,48 +252,14 @@ struct ReviewView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.padding(.horizontal, 20).padding(.bottom, 10)
                 }
-                Table(store.workspace.series, selection: $store.selectedSeriesIDs) {
-                    TableColumn("Series") { series in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 5) {
-                                if store.previewIDs.contains(series.id) {
-                                    Image(systemName: "circle.fill").font(.caption2).foregroundStyle(.blue)
-                                        .accessibilityLabel("Matches draft rule")
-                                }
-                                Text("\(series.number)  \(series.name)").fontWeight(.medium).lineLimit(2)
-                            }
-                            if let assessment = store.assessments.first(where: { $0.id == series.id }), let output = assessment.output {
-                                Text(output.datatype + "/" + output.suffix + (output.entities["run"].map { " · run-" + $0 } ?? "")).font(.caption).foregroundStyle(.secondary)
-                            } else if let suggestion = series.suggestion {
-                                Text("Suggested: " + suggestion.summary).font(.caption).foregroundStyle(Color.accentColor).lineLimit(2)
-                            } else { Text(series.headers["ProtocolName"] ?? "No ProtocolName").font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                        }.padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(store.previewIDs.contains(series.id) ? Color.blue.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                    }.width(min: 160, ideal: 230)
-                    TableColumn("View") { series in
-                        ScanPreviewButton(series: series)
-                    }.width(35)
-                    TableColumn("Volumes") { series in Text(series.volumeDisplay).foregroundStyle(.secondary) }.width(70)
-                    TableColumn("Decision") { series in
-                        let assessment = store.assessments.first { $0.id == series.id }
-                        StatusBadge(status: assessment?.status ?? "Needs review", helpText: assessment?.reviewSteps?.first?.instruction)
-                    }.width(105)
-                }
-                .contextMenu(forSelectionType: DICOMSeries.ID.self) { ids in
-                    if !ids.isEmpty {
-                        Button(ids.count == 1 ? "Exclude series" : "Exclude \(ids.count) series") {
-                            store.setDecision("exclude", for: ids)
-                        }
-                    }
-                }
-                .onDeleteCommand {
-                    if store.page == "Review series", !store.selectedSeriesIDs.isEmpty { store.setDecision("exclude", for: store.selectedSeriesIDs) }
-                }
+                ReviewSeriesTable(store: store, outline: outline)
                 Text("Volume counts come from the converted NIfTI headers.").font(.caption).foregroundStyle(.secondary).padding(14)
             }.frame(minWidth: 490, maxHeight: .infinity)
             ZStack {
                 if let series = store.selectedSeries {
                     SeriesInspector(store: store, series: series).id(series.id)
+                } else if let group = outline.roots.first(where: { $0.isGroup && Set($0.ids) == store.selectedSeriesIDs }) {
+                    EchoGroupInspector(store: store, group: group).id(group.ids)
                 } else if store.selectedSeriesIDs.count > 1 {
                     BulkFilenameInspector(store: store).id(store.selectedSeriesIDs)
                 } else {
@@ -319,5 +298,19 @@ struct JobProgressView: View {
                 Text(progress.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(progress.detail)
             }
         }.frame(minWidth: 340, idealWidth: 510, maxWidth: 610)
+    }
+}
+
+private struct AssociationWindow: NSViewRepresentable {
+    let store: AppStore
+    let manager: UndoManager?
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.attach = { [weak store] window in store?.associationUndoManager = manager ?? window.undoManager }
+        if let window = view.window { view.attach?(window) }
+    }
+    final class Probe: NSView {
+        var attach: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if let window { attach?(window) } }
     }
 }

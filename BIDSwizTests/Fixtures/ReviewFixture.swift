@@ -74,6 +74,25 @@ enum ReviewFixture {
         return workspace
     }
 
+    static func overlappingBlips(addEchoEstimate: Bool) -> ImportWorkspace {
+        var study = echoStudy()
+        let me = Array(study.series.suffix(2)), target = study.series[0]
+        var fast = me[0]
+        fast.id = "fast-blip"
+        fast.sourceSeriesID = fast.id
+        fast.number = "3"
+        fast.multiEchoIndex = nil
+        fast.headers.removeValue(forKey: "EchoNumbers")
+        fast.headers.removeValue(forKey: "EchoTime")
+        study.series = [fast] + me + [target]
+        study.autoAssociateBlips = false
+        study.associations = [ScanAssociation(name: "Fast", sourceIDs: [fast.id], targetIDs: [target.id])]
+        if addEchoEstimate {
+            study.associations.append(ScanAssociation(name: "ME", sourceIDs: [me[0].id], targetIDs: [target.id]))
+        }
+        return study
+    }
+
     static var echoRule: MappingRule {
         MappingRule(conditions: [MatchCondition(value: "rest BOLD")],
                     output: BIDSAssignment(datatype: "func", suffix: "bold", entities: ["echo": "*", "task": "*", "rec": "*"]))

@@ -59,7 +59,7 @@ struct NativeFilenameSchema: Decodable {
             case "ses": detail = "Matches the session folder chosen for this study."
             case "acq" where output.encodesEchoInAcquisition && output.entities["echo"] != nil:
                 let base = output.entities["acq"].map { "The acquisition label “\($0)” comes from \(origin). " } ?? ""
-                detail = base + "BIDSwiz encodes echo \(output.entities["echo"]!) here to distinguish images in this filename pattern."
+                detail = base + "BIDSwiz includes echo \(output.entities["echo"]!) in the single acquisition label “\(value)” because this filename pattern has no separate echo entity."
             case "run" where requested.flatMap(Int.init) != Int(value):
                 detail = "BIDSwiz assigned this run number to distinguish a repeat or reserve an unused output name."
             case "dir" where series.headers["PhaseEncodingDirection"] != nil:

@@ -31,6 +31,246 @@ import SwiftUI
         precondition(RecentProtocols(defaults: defaults).paths == [saved.path, unavailable.path])
     }
 
+    // SwiftUI exposes accessibility nodes through Objective-C selectors.
+    // Some nodes implement those selectors without declaring NSAccessibilityProtocol.
+    @MainActor static func elements(_ node: AnyObject, depth: Int = 0) -> [AnyObject] {
+        guard depth < 5, depth == 0 || node.accessibilityRole?() == .group else { return [node] }
+        let children = node.accessibilityChildren?() ?? []
+        return [node] + children.flatMap { elements($0 as AnyObject, depth: depth + 1) }
+    }
+    @MainActor static func label(_ element: AnyObject) -> String {
+        // SwiftUI can return an attributed label through the Objective-C API.
+        guard let node = element as? NSObject else { return "" }
+        for key in ["accessibilityLabel", "accessibilityTitle"] {
+            let selector = NSSelectorFromString(key)
+            guard node.responds(to: selector), let value = node.perform(selector)?.takeUnretainedValue() else { continue }
+            if let text = value as? String, !text.isEmpty { return text }
+            if let text = value as? NSAttributedString, !text.string.isEmpty { return text.string }
+        }
+        return ""
+    }
+    @MainActor static func button(_ name: String, in root: AnyObject) -> AnyObject {
+        guard let button = elements(root).first(where: { $0.accessibilityRole?() == .button &&
+            label($0) == name }) else {
+            fatalError("Missing button “\(name)”")
+        }
+        return button
+    }
+
+    @MainActor static func checkReviewGroupArrows(_ store: AppStore) {
+        var workspace = store.workspace
+        workspace.autoAssociateBlips = false
+        let outline = ReviewOutline(workspace.series, store.assessments)
+        let groups = outline.roots.filter(\.isGroup)
+        let source = groups.first { $0.numbers == "3" }!
+        let targets = groups.filter { ["4", "8"].contains($0.numbers) }
+        for echo in source.scans.indices {
+            workspace.associations.append(ScanAssociation(name: "Multi-run correction", sourceIDs: [source.ids[echo]],
+                                                          targetIDs: targets.map { $0.ids[echo] }))
+        }
+        let board = AssociationPairings(workspace, store.config, NativeRules.assess(workspace, store.config))
+        for expandSource in [false, true] {
+            for expandTargets in [false, true] {
+                let rows = outline.visible(Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.id == source.id ? expandSource : expandTargets) }))
+                let arrows = ReviewArrows(rows: rows, board: board)
+                precondition(arrows.routes.count == 2 && arrows.routes.allSatisfy { $0.style == .directed && rows[$0.source].id == source.id })
+                precondition(Set(arrows.routes.map { rows[$0.target].id }) == Set(targets.map(\.id)))
+                precondition(rows.filter { $0.parent != nil }.allSatisfy { arrows.linksByRow[$0.id] == nil })
+                precondition(arrows.linksByRow[source.id]?.count == 2)
+                for target in targets {
+                    let links = arrows.linksByRow[target.id]!
+                    precondition(links.count == 1 && Set(links[0].pairs.map(\.target)) == Set(target.ids))
+                }
+            }
+        }
+        let local = AppStore()
+        local.config = store.config
+        local.workspace = workspace
+        let history = UndoManager()
+        history.groupsByEvent = false
+        local.associationUndoManager = history
+        let arrows = ReviewArrows(rows: outline.roots, board: board)
+        history.beginUndoGrouping()
+        local.breakAssociation(arrows.linksByRow[targets[0].id]![0].pairs)
+        history.endUndoGrouping()
+        func linkedTargets() -> Set<String> {
+            Set(AssociationPairings(local.workspace, local.config, local.assessments).runs.flatMap(\.pairs).map(\.target))
+        }
+        precondition(linkedTargets() == Set(targets[1].ids))
+        history.undo()
+        precondition(linkedTargets() == Set(targets.flatMap(\.ids)))
+        history.redo()
+        precondition(linkedTargets() == Set(targets[1].ids))
+    }
+
+    @MainActor static func checkCollapsedEchoPreviews(window: NSWindow) async throws {
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".nii")
+        try ImageFixture.timingImage(shape: [3, 4, 5]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        func table(in view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.compactMap { table(in: $0) }.first
+        }
+        func labels(in node: AnyObject, depth: Int = 0) -> [String] {
+            guard depth < 16 else { return [] }
+            var text = [label(node)]
+            let selector = NSSelectorFromString("accessibilityValue")
+            if let item = node as? NSObject, item.responds(to: selector), let value = item.perform(selector)?.takeUnretainedValue() {
+                if let string = value as? String { text.append(string) }
+                else if let attributed = value as? NSAttributedString { text.append(attributed.string) }
+            }
+            return text + (node.accessibilityChildren?() ?? []).flatMap { labels(in: $0 as AnyObject, depth: depth + 1) }
+        }
+
+        for count in 2...5 {
+            let store = AppStore()
+            let scans = (1...count).reversed().map { echo in
+                var scan = ReviewFixture.series(5, "ME rest")
+                scan.id += "-echo-\(echo)"
+                scan.sourceSeriesID = "rest"
+                scan.multiEchoIndex = echo
+                scan.convertedImage = url.path
+                return scan
+            }
+            let host = NSHostingView(rootView: ReviewSeriesTable(store: store, outline: ReviewOutline(scans, [])))
+            window.contentView = host
+            try await Task.sleep(nanoseconds: 250_000_000)
+            host.layoutSubtreeIfNeeded()
+            let list = table(in: host)!
+            precondition(list.numberOfRows == 1)
+            precondition(list.numberOfColumns == 5)
+            let cell = list.view(atColumn: 2, row: 0, makeIfNecessary: true)!
+            let position = cell.convert(NSPoint(x: cell.bounds.minX + 8, y: cell.bounds.midY), to: nil)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let click = NSEvent.mouseEvent(with: kind, location: position, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+                NSApp.postEvent(click, atStart: false)
+            }
+            let expected = (count > 4 ? [1, count] : Array(1...count)).map { "Center slice for echo " + String($0) }
+            var contents: [String] = []
+            for _ in 0..<20 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                contents = NSApp.windows.filter { $0.isVisible && $0 !== window }.compactMap(\.contentView).flatMap { labels(in: $0) }
+                if Set(expected).isSubset(of: Set(contents)) { break }
+            }
+            precondition(Set(contents.filter { $0.hasPrefix("Center slice for echo ") }) == Set(expected), "Incorrect group preview for \(count) echoes: \(contents)")
+            precondition(count <= 4 || contents.contains("\(count - 2) more"), "Missing omitted echo count: \(contents)")
+            precondition(list.numberOfRows == 1)
+            window.contentView = nil
+        }
+    }
+
+    @MainActor static func checkAssociationViewer(window: NSWindow) async {
+        let store = AppStore()
+        // Request the same SwiftUI accessibility tree a macOS assistive client sees.
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        store.page = "Fieldmap associations"
+        store.workspace = ReviewFixture.workspace()
+        store.config = ProtocolConfiguration(name: "Cedar Rest Pilot")
+        for (number, source, direction) in [(3, true, "j-"), (4, false, "j"), (7, true, "i-"), (8, false, "i")] {
+            for echo in 1...3 {
+                let name = "Resting state ME EPI" + (source ? " rev blip" : "")
+                var scan = ReviewFixture.series(number, name)
+                scan.sourceSeriesID = scan.id
+                scan.id += "-echo-\(echo)"
+                scan.filenameLabels = ["run": number <= 4 ? "01" : "02"]
+                scan.multiEchoIndex = echo
+                scan.headers["EchoNumbers"] = String(echo)
+                scan.headers["EchoTime"] = String(10 * echo)
+                scan.headers["PhaseEncodingDirection"] = direction
+                scan.suggestion = NativeRules.guess(scan)
+                store.workspace.series.append(scan)
+            }
+        }
+        store.assessments = NativeRules.assess(store.workspace, store.config)
+        checkReviewGroupArrows(store)
+        let host = NSHostingView(rootView: ContentView(store: store))
+        window.contentView = host
+        window.setContentSize(NSSize(width: 1120, height: 720))
+        func settle() async {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            host.layoutSubtreeIfNeeded()
+        }
+        await settle()
+        let runs = AssociationPairings(store.workspace, store.config, store.assessments).runs
+        let pages = AssociationsView.pages(runs, collapsed: [], capacity: 3)
+        precondition(pages.count == 4 && pages.allSatisfy { $0.reduce(0) { $0 + 1 + $1.rows.count } <= 3 })
+        precondition(pages.flatMap { $0.flatMap(\.rows) }.map(\.id) == runs.flatMap(\.pairs).map(\.id))
+        let pencils = elements(host).filter { $0.accessibilityRole?() == .button && label($0).hasPrefix("Edit pairing for ") }
+        precondition(pencils.count == 6, "Both three-echo runs fit at the minimum window size")
+        let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+        precondition(pencils.allSatisfy { bounds.contains($0.accessibilityFrame?() ?? .zero) })
+        let edit = "Edit pairing for S8 · Resting state ME EPI, echo 2"
+        _ = button(edit, in: host).accessibilityPerformPress?()
+        await settle()
+        for field in ["Correction source", "Source echo", "Target scan", "Target echo", "Save", "Cancel"] {
+            precondition(bounds.contains(button(field, in: host).accessibilityFrame?() ?? .zero), "Inline control outside window: " + field)
+        }
+        func choose(_ field: String, _ optionLabel: String) async {
+            _ = button(field, in: host).accessibilityPerformPress?()
+            await settle()
+            let views = NSApplication.shared.windows.compactMap(\.contentView)
+            let options: [AnyObject] = views.flatMap { elements($0) }
+            guard let option = options.first(where: { $0.accessibilityRole?() == .button && label($0) == optionLabel }) else {
+                fatalError("Missing choice “\(optionLabel)” for " + field)
+            }
+            _ = option.accessibilityPerformPress?()
+            await settle()
+        }
+        await choose("Correction source", "S3 · Resting state ME EPI rev blip · Run 01")
+        await choose("Target scan", "S4 · Resting state ME EPI · Run 01")
+        await choose("Target echo", "Echo 3")
+        _ = button("Cancel", in: host).accessibilityPerformPress?()
+        await settle()
+        precondition(store.workspace.associationPairEdits == nil)
+        _ = button(edit, in: host).accessibilityPerformPress?()
+        await settle()
+        await choose("Source echo", "Echo 1")
+        _ = button("Save", in: host).accessibilityPerformPress?()
+        await settle()
+        let links = try! NativeConversion.resolvedAssociations(store.workspace, store.config, store.assessments)
+        precondition(links.contains { $0.sourceIDs == ["test-7-echo-1"] && $0.targetIDs == ["test-8-echo-2"] })
+        precondition(links.flatMap(\.targetIDs).count == 6)
+        _ = button(edit, in: host).accessibilityPerformPress?()
+        await settle()
+        _ = button("Restore automatic", in: host).accessibilityPerformPress?()
+        await settle()
+        precondition(store.workspace.associationPairEdits?.isEmpty == true)
+
+        // Keep keyboard deletion coverage for a shared estimate, a one-time link, and an unmatched recipe.
+        store.config.matchBlipEchoes = false
+        store.config.associationRules = [AssociationRecipe(name: "Unmatched recipe", sourceRuleIDs: ["unused"], targetRuleIDs: ["unused"])]
+        store.workspace.associations = [ScanAssociation(name: "Manual", sourceIDs: ["test-3-echo-3"], targetIDs: ["test-4-echo-3"])]
+        let decisions = store.workspace.series.map(\.decision)
+        await settle()
+        _ = button("Manage associations…", in: host).accessibilityPerformPress?()
+        await settle()
+        guard let sheet = window.attachedSheet, let content = sheet.contentView else { fatalError("Missing association manager") }
+        func table(_ node: NSView) -> NSTableView? { (node as? NSTableView) ?? node.subviews.compactMap(table).first }
+        let list = table(content)!
+        func entries() -> [AssociationEntry] { NativeConversion.associationEntries(store.workspace, store.config, store.assessments) }
+        let second = entries().first { $0.targetIDs.contains("test-8-echo-2") }!
+        precondition(second.sourceIDs.count == 3 && second.targetIDs.count == 3)
+        for id in [second.id, .current(store.workspace.associations[0].id), .recipe(store.config.associationRules[0].id)] {
+            sheet.makeFirstResponder(list)
+            list.selectRowIndexes(IndexSet(integer: entries().firstIndex { $0.id == id }!), byExtendingSelection: false)
+            await settle()
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+                context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
+            sheet.sendEvent(event)
+            await settle()
+            precondition(!entries().contains { $0.id == id })
+        }
+        precondition(store.workspace.series.map(\.decision) == decisions && store.dirty)
+        let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+        sheet.sendEvent(escape)
+        await settle()
+    }
+
     @MainActor static func main() throws {
         if CommandLine.arguments.count > 1 {
             if CommandLine.arguments[1] == "--cache-lifecycle" { try CacheLifecycleTests.run() }
@@ -229,47 +469,146 @@ import SwiftUI
                 precondition(table.window === window && !table.isHiddenOrHasHiddenAncestor && !table.visibleRect.isEmpty,
                              "Review table collapsed after returning from Import")
             }
-            store.config.matchBlipEchoes = false
-            // Two automatic groups, including a four-echo family, and a one-time link.
-            for (i, family, echo, source) in [(1, "fast", 1, true), (2, "fast", 1, false)] +
-                (0..<8).map({ (3 + $0, "slow", $0 % 4 + 1, $0 < 4) }) {
-                let name = family + (source ? " rev blip" : "")
-                store.workspace.series[i].headers = ["SeriesDescription": name, "PhaseEncodingDirection": source ? "j-" : "j"]
-                store.workspace.series[i].sourceSeriesID = name
-                store.workspace.series[i].multiEchoIndex = echo
-                store.assessments[i].status = "Included"
-                store.assessments[i].output = BIDSAssignment(datatype: source ? "fmap" : "func", suffix: source ? "epi" : "bold")
-            }
-            store.workspace.associations = [ScanAssociation(name: "Manual", sourceIDs: ["11"], targetIDs: ["12"])]
-            store.config.associationRules = [AssociationRecipe(name: "Unmatched recipe", sourceRuleIDs: ["unused"], targetRuleIDs: ["unused"])]
-            store.page = "Fieldmap associations"
+            try! await checkCollapsedEchoPreviews(window: window)
+            await checkAssociationViewer(window: window)
+            let naming = AppStore()
+            naming.workspace = ReviewFixture.overlappingBlips(addEchoEstimate: false)
+            naming.assessments = NativeRules.assess(naming.workspace, naming.config)
+            let receiver = naming.assessments[1]
+            let warning = receiver.reviewSteps!.first { $0.filenameSeriesID != nil }!
+            naming.page = "Review series"
+            naming.selectedSeriesIDs = [receiver.id]
+            let namingHost = NSHostingView(rootView: ContentView(store: naming))
+            window.contentView = namingHost
+            naming.reviewNavigation = ReviewNavigation(seriesID: receiver.id, target: warning.target)
             await settle()
-            let links: NSTableView = firstView(in: host) { $0.numberOfRows == 4 }!
-            @MainActor func entries() -> [AssociationEntry] {
-                NativeConversion.associationEntries(store.workspace, store.config, store.assessments)
+            let namingSheet = window.attachedSheet!
+            let field: NSTextField = firstView(in: namingSheet.contentView!) { $0.placeholderString == "New acq label" }!
+            namingSheet.makeFirstResponder(field)
+            let input = field.currentEditor() as! NSTextView
+            input.insertText("fast", replacementRange: input.selectedRange())
+            let apply = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: namingSheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+            namingSheet.sendEvent(apply)
+            await settle()
+            precondition(naming.workspace.series[0].filenameLabels?["acq"] == "fast")
+            precondition(naming.workspace.series[1].filenameLabels == nil && naming.assessments.allSatisfy { $0.status == "Included" })
+            // Exercise the actual ring drop destination, popover, and inline filename repair.
+            naming.workspace = ReviewFixture.overlappingBlips(addEchoEstimate: false)
+            naming.workspace.associations = []
+            naming.assessments = NativeRules.assess(naming.workspace, naming.config)
+            await settle()
+            @MainActor func ring(_ id: String) -> ReviewRing.RingButton {
+                firstView(in: namingHost) { (ring: ReviewRing.RingButton) in ring.ids == [id] }!
             }
-            let decisions = store.workspace.series.map(\.decision)
-            let slow = entries().first { $0.sourceIDs.count == 4 }!
-            precondition(slow.sourceIDs == ["3", "4", "5", "6"] && slow.targetIDs == ["7", "8", "9", "10"])
-            for id in [slow.id, .current(store.workspace.associations[0].id), .recipe(store.config.associationRules[0].id)] {
-                guard let index = entries().firstIndex(where: { $0.id == id }) else { fatalError("Missing association") }
-                window.makeFirstResponder(links)
-                links.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+            @MainActor func popoverAction(_ title: String) {
+                @MainActor func find(_ node: AnyObject, depth: Int = 0) -> AnyObject? {
+                    if node.accessibilityRole?() == .button, label(node) == title { return node }
+                    guard depth < 18 else { return nil }
+                    for child in node.accessibilityChildren?() ?? [] {
+                        if let action = find(child as AnyObject, depth: depth + 1) { return action }
+                    }
+                    return nil
+                }
+                for root in NSApp.windows.compactMap(\.contentView) {
+                    if let action = find(root) {
+                        _ = action.accessibilityPerformPress?()
+                        return
+                    }
+                }
+                fatalError("Missing Review action " + title)
+            }
+            let origin = ring(naming.workspace.series[0].id), destination = ring(naming.workspace.series[3].id)
+            let drag = RingTestDrag(origin)
+            precondition(origin.draggingEntered(drag).isEmpty)
+            precondition(destination.draggingEntered(drag) == .link && destination.prepareForDragOperation(drag))
+            precondition(destination.performDragOperation(drag))
+            await settle()
+            popoverAction("Associate…")
+            await settle()
+            let repairField: NSTextField = NSApp.windows.compactMap(\.contentView).compactMap { view in
+                firstView(in: view) { (field: NSTextField) in field.placeholderString == "Acquisition label (e.g. fast)" }
+            }.first!
+            repairField.window?.makeFirstResponder(repairField)
+            let repairInput = repairField.currentEditor() as! NSTextView
+            repairInput.insertText("fast", replacementRange: repairInput.selectedRange())
+            await settle()
+            popoverAction("Apply label and save")
+            await settle()
+            precondition(naming.workspace.series[0].filenameLabels?["acq"] == "fast" && naming.workspace.associations.count == 1)
+            precondition(naming.assessments.allSatisfy { $0.status == "Included" })
+            let history = naming.associationUndoManager!
+            precondition(history.canUndo)
+            history.undo()
+            await settle()
+            precondition(naming.workspace.associations.isEmpty && naming.workspace.series[0].filenameLabels?["acq"] == nil)
+            history.redo()
+            await settle()
+            precondition(naming.workspace.associations.count == 1 && naming.workspace.series[0].filenameLabels?["acq"] == "fast")
+            let canvas: ReviewArrowCanvas.Drawing = firstView(in: namingHost) { !$0.routes.isEmpty }!
+            precondition(canvas.routes.count == 1 && canvas.routes[0].style == .directed)
+            let image = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds)!
+            canvas.cacheDisplay(in: canvas.bounds, to: image)
+            // Sample the connection lane to the left of the column divider.
+            let reviewTable: NSTableView = firstView(in: namingHost) { _ in true }!
+            let divider = canvas.convert(reviewTable.rect(ofColumn: 0), from: reviewTable).maxX
+            let laneWidth = Int((divider - 2) * CGFloat(image.pixelsWide) / canvas.bounds.width)
+            let ink = (0..<image.pixelsHigh).contains { y in
+                (0..<min(laneWidth, image.pixelsWide)).contains { x in (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 }
+            }
+            precondition(ink, "A persistent arrow must actually draw between the table rings")
+            ring(naming.workspace.series[3].id).performClick(nil)
+            await settle()
+            popoverAction("Break link")
+            await settle()
+            precondition(canvas.routes.isEmpty)
+            history.undo()
+            await settle()
+            precondition(canvas.routes.count == 1)
+            history.redo()
+            await settle()
+            precondition(canvas.routes.isEmpty)
+            history.undo()
+            await settle()
+            naming.page = "Fieldmap associations"
+            await settle()
+            precondition(elements(namingHost).contains { label($0).hasPrefix("Edit pairing for ") })
+            naming.page = "Review series"
+            var left = ReviewFixture.series(8, "Rest BOLD")
+            var right = ReviewFixture.series(9, "Rest BOLD")
+            left.headers["EchoTime"] = "12"
+            right.headers["EchoTime"] = "28"
+            naming.selectedSeriesIDs = []
+            naming.workspace = ReviewFixture.workspace()
+            naming.workspace.series = [left, right]
+            naming.assessments = NativeRules.assess(naming.workspace, naming.config)
+            await settle()
+            ring(left.id).performClick(nil)
+            await settle()
+            ring(right.id).performClick(nil)
+            await settle()
+            popoverAction("Group echoes…")
+            await settle()
+            popoverAction("Group as one acquisition")
+            await settle()
+            let groupedTable: NSTableView = firstView(in: namingHost) { _ in true }!
+            precondition(groupedTable.numberOfRows == 1 && naming.workspace.series.map(\.echoIndex) == [1, 2])
+            groupedTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            await settle()
+            precondition(naming.selectedSeriesIDs == [left.id, right.id])
+            for (initial, value) in [("rest", "motor"), ("Unset acq", "me")] {
+                let editor: NSTextField = firstView(in: namingHost) { $0.stringValue == initial || $0.placeholderString == initial }!
+                window.makeFirstResponder(editor)
+                let input = editor.currentEditor() as! NSTextView
+                input.selectAll(nil)
+                input.insertText(value, replacementRange: input.selectedRange())
                 await settle()
-                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
-                window.sendEvent(event)
-                await settle()
-                precondition(!entries().contains { $0.id == id }, "Delete must remove the selected association")
             }
-            store.page = "Output"
+            popoverAction("Apply to 2 echoes")
             await settle()
-            store.page = "Fieldmap associations"
-            await settle()
-            let exported = try! NativeConversion.resolvedAssociations(store.workspace, store.config, store.assessments)
-            precondition(exported.count == 1 && exported[0].sourceIDs == ["1"] && exported[0].targetIDs == ["2"])
-            precondition(store.workspace.series.map(\.decision) == decisions && store.dirty)
+            precondition(naming.workspace.series.allSatisfy { $0.filenameLabels?["task"] == "motor" && $0.filenameLabels?["acq"] == "me" })
+            precondition(naming.assessments.map { $0.output?.entities["echo"] } == ["1", "2"])
+            window.contentView = host
             // Choose the format before presenting the sheet. AppKit must use the displayed
             // filename for the destination as well, including when the protocol name has dots.
             for (format, suffix) in [(ConfigurationFormat.native, ".bidswiz.json"), (.dcm2bids, ".dcm2bids.json"), (.heudiconv, ".py")] {
@@ -390,4 +729,32 @@ import SwiftUI
         }
         app.run()
     }
+}
+
+/// Supplies a local session pasteboard to the same AppKit destination methods used on drop.
+@MainActor private final class RingTestDrag: NSObject, NSDraggingInfo {
+    let source: ReviewRing.RingButton
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    init(_ source: ReviewRing.RingButton) {
+        self.source = source
+        super.init()
+        draggingPasteboard.setData(try! JSONEncoder().encode(source.dragIDs), forType: ReviewRing.RingButton.pasteboardType)
+    }
+    var draggingDestinationWindow: NSWindow? { source.window }
+    var draggingSource: Any? { source }
+    var draggingSourceOperationMask: NSDragOperation { .link }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    nonisolated var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation = .none
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    nonisolated override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+                                using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }

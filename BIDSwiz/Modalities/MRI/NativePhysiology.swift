@@ -4,6 +4,16 @@
 import Foundation
 
 enum NativePhysiology {
+    enum GEOffset {
+        static let preferenceKey = "gePhysiologyStartOffsetSeconds"
+        static let defaultText = "-2.5"
+
+        static func seconds(_ text: String) -> Double? {
+            guard let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)), value.isFinite else { return nil }
+            return value
+        }
+    }
+
     // Both GE waveform files carry a scan number and date. The clock in the report filename
     // can differ from the clock in the waveform filename, so use the report's UIDs.
     static func isWaveform(_ url: URL) -> Bool {
@@ -100,6 +110,7 @@ enum NativePhysiology {
         case duplicate = "Duplicate recording filename"
         case rate = "Sampling rate needed"
         case start = "Start offset needed"
+        case outsideRun = "GE offset places recording outside run"
         case trim = "Invalid trim counts"
 
         func message(for target: Target) -> String {
@@ -108,13 +119,15 @@ enum NativePhysiology {
             case .duplicate: return "Two recordings would write " + (target.stem as NSString).lastPathComponent + ".tsv.gz. Reassign or remove the duplicate."
             case .rate: return "Enter a verified sampling rate in Hz for " + name + "."
             case .start: return "Enter the start offset in seconds for " + name + ", relative to the first saved BOLD volume."
+            case .outsideRun:
+                return "The GE default offset of " + (target.geOffset.map { String($0) } ?? "") + " s puts all retained samples of " + name + " outside its assigned run. Check the assignment and sampling rate, or enter the recording’s start offset."
             case .trim: return "Trim counts must be nonnegative and leave at least one sample in " + name + "."
             }
         }
     }
 
     struct OnsetSuggestion: Equatable {
-        enum Source: Equatable { case sidecar, protocolDefault, pairedChannel(String) }
+        enum Source: Equatable { case sidecar, protocolDefault, gePreference, pairedChannel(String) }
         let seconds: Double
         let source: Source
     }
@@ -126,6 +139,12 @@ enum NativePhysiology {
         let conflictingAcquisitionIDs: Set<String>
         var ambiguous: Bool { inconsistentLabels || !conflictingAcquisitionIDs.isEmpty }
         let duration: Double?
+        let geOffset: Double?
+
+        var filenameOverride: PhysioRecording.FilenameOverride {
+            .init(stem: stem, conflictingAcquisitionIDs: conflictingAcquisitionIDs, inconsistentLabels: inconsistentLabels)
+        }
+        var needsFilenameReview: Bool { ambiguous && recording.acceptedFilename != filenameOverride }
 
         private var sidecarStart: Double? {
             guard case .number(let value) = recording.metadata?["StartTime"], value.isFinite else { return nil }
@@ -135,6 +154,7 @@ enum NativePhysiology {
         func onsetSuggestion(_ defaults: PhysioTiming, recordings: [PhysioRecording]) -> OnsetSuggestion? {
             if let seconds = sidecarStart { return OnsetSuggestion(seconds: seconds, source: .sidecar) }
             if let seconds = defaults.start, seconds.isFinite { return OnsetSuggestion(seconds: seconds, source: .protocolDefault) }
+            if let geOffset { return OnsetSuggestion(seconds: geOffset, source: .gePreference) }
             // GE channel files from the same capture differ only in the ECG/Resp prefix.
             // Their filename timestamp identifies the pair, not the time of the first sample.
             func capture(_ name: String) -> Substring? {
@@ -170,9 +190,18 @@ enum NativePhysiology {
             var metadataHz: Double?
             if case .number(let hz) = recording.metadata?["SamplingFrequency"] { metadataHz = hz }
             return PhysioTiming(frequency: local?.frequency ?? metadataHz ?? defaults.frequency ?? estimatedFrequency,
-                                start: local?.start ?? sidecarStart ?? defaults.start,
+                                start: local?.start ?? sidecarStart ?? defaults.start ?? geOffset,
                                 trimFront: local?.trimFront ?? defaults.trimFront ?? 0,
                                 trimBack: local?.trimBack ?? defaults.trimBack ?? 0)
+        }
+
+        // Test sample positions after trimming. A recording may legitimately cover only part of the run.
+        func geOffsetMissesRun(_ defaults: PhysioTiming, timing: PhysioTiming, kept: Range<Int>) -> Bool {
+            guard recording.timing?.start == nil, sidecarStart == nil, defaults.start == nil, let geOffset,
+                  let hz = timing.frequency, hz.isFinite, hz > 0 else { return false }
+            let lastSample = geOffset + Double(kept.upperBound - 1) / hz
+            let firstSample = geOffset + Double(kept.lowerBound) / hz
+            return lastSample < 0 || duration.map { firstSample >= $0 } == true
         }
 
         func recordingIssues(_ defaults: PhysioTiming, duplicate: Bool) -> [RecordingIssue] {
@@ -184,8 +213,10 @@ enum NativePhysiology {
             if timing.start?.isFinite != true {
                 issues.append(.start)
             }
-            if let count = recording.sampleCount, timing.keptSamples(count) == nil {
-                issues.append(.trim)
+            if let count = recording.sampleCount {
+                if let kept = timing.keptSamples(count) {
+                    if geOffsetMissesRun(defaults, timing: timing, kept: kept) { issues.append(.outsideRun) }
+                } else { issues.append(.trim) }
             }
             return issues
         }
@@ -195,20 +226,36 @@ enum NativePhysiology {
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
         var durations: [String: Set<Double?>] = [:]
         var runs: [String: Set<String>] = [:]
-        for record in records where record.status == "Included" && record.output?.suffix == "bold" && !record.preview.isEmpty {
-            guard let row = byID[record.id] else { continue }
+        let manual = Set((workspace.physiology ?? []).filter { $0.manualAssignment == true }.map(\.acquisitionID))
+        let included = records.filter { $0.status == "Included" && !$0.preview.isEmpty }
+        let bold = Set(included.filter { $0.output?.suffix == "bold" }.compactMap { byID[$0.id]?.acquisitionID })
+        // Check neighboring image names when a manual recording is exported outside BOLD.
+        let manualDirectories = Set(included.compactMap { record -> String? in
+            guard let row = byID[record.id], manual.contains(row.acquisitionID), !bold.contains(row.acquisitionID) else { return nil }
+            return (record.preview as NSString).deletingLastPathComponent
+        })
+        for record in included {
+            guard let row = byID[record.id], let suffix = record.output?.suffix else { continue }
+            if suffix != "bold" && (bold.contains(row.acquisitionID) || !manualDirectories.contains((record.preview as NSString).deletingLastPathComponent)) { continue }
             let family = row.acquisitionID
             var duration: Double?
             if let volumes = row.volumeCount, volumes > 0, let tr = row.headers["RepetitionTime"].flatMap(Double.init), tr.isFinite, tr > 0 {
                 duration = Double(volumes) * tr / 1000
             }
             durations[family, default: []].insert(duration)
-            let stem = String(record.previewStem.dropLast("_bold".count))
+            var stem = String(record.previewStem.dropLast(suffix.count + 1))
                 .replacingOccurrences(of: "_(?:echo|part)-[A-Za-z0-9]+(?=_|$)", with: "", options: .regularExpression)
+            if let output = record.output, output.encodesEchoInAcquisition, output.entities["echo"] != nil,
+               let encoded = NativeRules.filenameEntities(output)["acq"] {
+                stem = stem.replacingOccurrences(of: "_acq-" + encoded + "(?=_|$)",
+                    with: output.entities["acq"].map { "_acq-" + $0 } ?? "", options: .regularExpression)
+            }
             runs[family, default: []].insert(stem)
         }
+        let geOffset = GEOffset.seconds(workspace.gePhysioOffset ?? GEOffset.defaultText)
         return (workspace.physiology ?? []).compactMap { recording in
-            guard let stems = runs[recording.acquisitionID], let stem = stems.sorted().first else { return nil }
+            guard recording.manualAssignment == true || bold.contains(recording.acquisitionID),
+                  let stems = runs[recording.acquisitionID], let stem = stems.sorted().first else { return nil }
             // BIDS inheritance can also attach a less-specific recording to a second acquisition.
             let labels = Set(URL(fileURLWithPath: stem).lastPathComponent.split(separator: "_"))
             let directory = (stem as NSString).deletingLastPathComponent
@@ -222,17 +269,18 @@ enum NativePhysiology {
             let lengths = durations[recording.acquisitionID] ?? []
             return Target(recording: recording, stem: stem + "_recording-" + recording.channel + "_physio",
                           inconsistentLabels: stems.count != 1, conflictingAcquisitionIDs: Set(conflicts),
-                          duration: lengths.count == 1 ? lengths.first ?? nil : nil)
+                          duration: lengths.count == 1 ? lengths.first ?? nil : nil,
+                          geOffset: recording.metadata == nil && isWaveform(URL(fileURLWithPath: recording.originalName)) ? geOffset : nil)
         }
     }
 
     static func issue(_ workspace: ImportWorkspace, _ records: [SeriesAssessment], _ timing: PhysioTiming?) -> String? {
         guard let timing, let recordings = workspace.physiology, !recordings.isEmpty else { return nil }
-        if recordings.contains(where: { $0.acquisitionID.isEmpty }) { return "Choose a BOLD acquisition for each recording in Physiology, or remove the unassigned recordings." }
+        if recordings.contains(where: { $0.acquisitionID.isEmpty }) { return "Choose an acquisition for each recording in Physiology, or remove the unassigned recordings." }
         var stems = Set<String>()
         for target in targets(workspace, records) {
-            if target.inconsistentLabels { return "The echoes or parts linked to " + target.recording.originalName + " have different BOLD labels. Review this acquisition in Physiology." }
-            if !target.conflictingAcquisitionIDs.isEmpty {
+            if target.needsFilenameReview && target.inconsistentLabels { return "The echoes or parts linked to " + target.recording.originalName + " have different BOLD labels. Review this acquisition in Physiology." }
+            if target.needsFilenameReview && !target.conflictingAcquisitionIDs.isEmpty {
                 let ids = target.conflictingAcquisitionIDs.union([target.recording.acquisitionID])
                 var seen = Set<String>()
                 let names = workspace.series.filter { ids.contains($0.acquisitionID) && seen.insert($0.acquisitionID).inserted }.map { "Series " + $0.number }
@@ -323,7 +371,7 @@ enum NativePhysiology {
         for target in targets {
             try Task.checkCancellation()
             let recording = target.recording
-            guard !target.ambiguous else { throw Engine.engineError("Give the BOLD acquisitions distinct acq or run labels before exporting " + recording.originalName) }
+            guard !target.needsFilenameReview else { throw Engine.engineError("Give the BOLD acquisitions distinct acq or run labels before exporting " + recording.originalName) }
             let timing = target.settings(defaultTiming)
             guard timing.valid, let hz = timing.frequency, let start = timing.start else {
                 throw Engine.engineError("Enter the verified sampling frequency and start time for " + recording.originalName)
@@ -334,6 +382,9 @@ enum NativePhysiology {
             let count = try recording.sampleCount ?? sampleCount(recording)
             guard let kept = timing.keptSamples(count) else {
                 throw Engine.engineError("Trim counts must be nonnegative and leave at least one sample in " + recording.originalName)
+            }
+            if target.geOffsetMissesRun(defaultTiming, timing: timing, kept: kept) {
+                throw Engine.engineError(RecordingIssue.outsideRun.message(for: target))
             }
             let exportStart = start + Double(kept.lowerBound) / hz
             guard exportStart.isFinite else { throw Engine.engineError("Invalid trimmed start time for " + recording.originalName) }

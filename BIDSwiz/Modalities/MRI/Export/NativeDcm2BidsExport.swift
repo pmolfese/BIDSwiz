@@ -103,12 +103,13 @@ enum NativeDcm2BidsExport {
         // Ignore per-import decisions and output-directory run reservations when exporting a reusable protocol.
         var reusable = workspace
         reusable.outputDirectory = ""
+        for i in reusable.series.indices { reusable.series[i].reviewedEcho = nil }
         var automatic: [ScanAssociation] = []
         if !forHeuristic, reusable.autoAssociateBlips != false,
            include.contains(where: { $0.output.datatype == "fmap" && $0.output.suffix == "epi" }),
            include.contains(where: { ["bold", "dwi", "sbref"].contains($0.output.suffix) }) {
             let reviewed = NativeRules.assess(reusable, config, checkImageMetadata: false)
-            automatic = NativeConversion.associationEntries(reusable, config, reviewed).flatMap { entry in
+            automatic = NativeConversion.associationEntries(reusable, config, reviewed, inReview: false).flatMap { entry in
                 if case .automatic = entry.id { return entry.groups }
                 return []
             }
@@ -226,7 +227,7 @@ enum NativeDcm2BidsExport {
         }
         var links: [DescriptionLink] = []
         if !forHeuristic && !config.associationRules.isEmpty,
-           let issue = NativeConversion.associationEntries(reusable, config, plan).compactMap(\.issue).first {
+           let issue = NativeConversion.associationEntries(reusable, config, plan, inReview: false).compactMap(\.issue).first {
             throw Engine.engineError(issue)
         }
         for recipe in config.associationRules {

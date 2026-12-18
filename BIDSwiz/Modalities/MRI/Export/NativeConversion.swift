@@ -9,12 +9,13 @@ import Foundation
 import Darwin
 
 struct AssociationEntry: Identifiable {
-    enum ID: Hashable {
-        case current(String), recipe(String), automatic(String)
+    enum ID: Hashable, Codable {
+        case current(String), recipe(String), automatic(String), edited(String)
 
         var scope: String {
             switch self {
             case .current: "Current import"
+            case .edited: "Manual"
             case .recipe: "Protocol recipe"
             case .automatic: "Automatic"
             }
@@ -25,43 +26,101 @@ struct AssociationEntry: Identifiable {
     let name: String
     var groups: [ScanAssociation]
     var issue: String?
+    var awaitingRoles = false
     var sourceIDs: Set<String> { Set(groups.flatMap(\.sourceIDs)) }
     var targetIDs: Set<String> { Set(groups.flatMap(\.targetIDs)) }
 }
 
 enum NativeConversion {
     static let fm = FileManager.default
-    static func associationEntries(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment]) -> [AssociationEntry] {
-        var entries = workspace.associations.map { AssociationEntry(id: .current($0.id), name: $0.name, groups: [$0]) }
+    static func associationEntries(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment],
+                                   inReview: Bool = true) -> [AssociationEntry] {
+        let eligible = records.filter { $0.availableForAssociation(inReview: inReview) }
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
+        let plan = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+        var entries = workspace.associations.map { $0.orientedEntry(owner: .current($0.id), records: plan, scans: byID) }
+        var invalidRecipeGroups: Set<String> = []
         for recipe in config.associationRules {
             var entry = AssociationEntry(id: .recipe(recipe.id), name: recipe.name, groups: [])
             for study in workspace.studies {
                 let ids = Set(workspace.series.filter { $0.studyID == study.id }.map(\.id))
-                let local = records.filter { ids.contains($0.id) && $0.availableForAssociation }
+                let local = eligible.filter { ids.contains($0.id) }
                 let sources = local.filter { !Set($0.matchedRuleIDs).isDisjoint(with: recipe.sourceRuleIDs) }
                 let targets = local.filter { !Set($0.matchedRuleIDs).isDisjoint(with: recipe.targetRuleIDs) }
                 if targets.isEmpty { continue }
                 let validSources = !recipe.sourceRuleIDs.isEmpty && recipe.sourceRuleIDs.allSatisfy({ rule in
                     let scans = sources.filter { $0.matchedRuleIDs.contains(rule) }.compactMap { byID[$0.id] }
                     return scans.count == 1 || (Set(scans.map(\.acquisitionID)).count == 1 &&
-                        Set(scans.compactMap(\.multiEchoIndex)).count == scans.count)
+                        Set(scans.compactMap(\.echoIndex)).count == scans.count)
                 })
+                let groupID = recipe.id + "/" + study.id
                 if !validSources {
+                    invalidRecipeGroups.insert(groupID)
                     entry.issue = "The recipe “\(recipe.name)” needs one source acquisition per source rule in each matching study. Check missing or repeated sources in Fieldmap associations."
                 }
-                entry.groups.append(ScanAssociation(id: recipe.id + "/" + study.id, name: recipe.name, sourceIDs: sources.map(\.id), targetIDs: targets.map(\.id)))
+                let group = ScanAssociation(id: groupID, name: recipe.name, sourceIDs: sources.map(\.id), targetIDs: targets.map(\.id))
+                entry.groups += group.orientedEntry(owner: entry.id, records: plan, scans: byID).groups
             }
             entries.append(entry)
         }
         if workspace.autoAssociateBlips != false {
-            let groups = NativeBlipAssociations.match(workspace, records: records, existing: entries.flatMap(\.groups),
+            let existing = entries.flatMap(\.groups)
+            let additions = existing.filter { $0.addedFromReview == true }
+            let groups = NativeBlipAssociations.match(workspace, eligible: eligible, existing: existing.filter { $0.addedFromReview != true },
                                                      matchEchoes: config.matchBlipEchoes)
-            for group in groups where workspace.dismissedAutomaticAssociationIDs?.contains(group.id) != true {
+            for var group in groups where workspace.dismissedAutomaticAssociationIDs?.contains(group.id) != true {
+                // Pin the requested pairs without stealing the blip from its other automatic targets.
+                let pinned = additions.filter { Set($0.sourceIDs) == Set(group.sourceIDs) }.flatMap(\.targetIDs)
+                let hidden = Set(pinned).union(workspace.dismissedAutomaticTargets?[group.id] ?? [])
+                group.targetIDs.removeAll(where: hidden.contains)
+                guard !group.targetIDs.isEmpty else { continue }
                 entries.append(AssociationEntry(id: .automatic(group.id), name: group.name, groups: [group]))
             }
         }
-        return entries
+        let edits = workspace.associationPairEdits ?? []
+        var replacedByGroup: [AssociationEntry.ID: [String: Set<String>]] = [:]
+        var replacedAutomaticTargets: Set<String> = []
+        for edit in edits {
+            if case .automatic = edit.owner {
+                // The automatic group ID changes when switching the echo policy.
+                replacedAutomaticTargets.insert(edit.originalTargetID)
+            } else {
+                replacedByGroup[edit.owner, default: [:]][edit.originalGroupID, default: []].insert(edit.originalTargetID)
+            }
+        }
+        for index in entries.indices {
+            let owner = entries[index].id
+            entries[index].groups = entries[index].groups.compactMap { group in
+                let targets: Set<String>
+                if case .automatic = owner { targets = replacedAutomaticTargets }
+                else { targets = replacedByGroup[owner]?[group.id] ?? [] }
+                guard !targets.isDisjoint(with: group.targetIDs) else { return group }
+                var remaining = group
+                remaining.targetIDs.removeAll(where: targets.contains)
+                return remaining.targetIDs.isEmpty ? nil : remaining
+            }
+            if case .recipe = owner, !entries[index].groups.contains(where: { invalidRecipeGroups.contains($0.id) }) {
+                entries[index].issue = nil
+            }
+        }
+        entries.removeAll { entry in
+            if case .recipe = entry.id { return false } // Unmatched recipes remain manageable.
+            return entry.groups.isEmpty
+        }
+        entries += edits.map { $0.replacement.orientedEntry(owner: .edited($0.id), records: plan, scans: byID) }
+        guard let disconnected = workspace.disconnectedPairs, !disconnected.isEmpty else { return entries }
+        return entries.compactMap { entry in
+            var result = entry
+            result.groups = entry.groups.compactMap { original in
+                var group = original
+                group.targetIDs.removeAll { target in
+                    disconnected.contains(ScanPairKey(original.sourceIDs, target))
+                }
+                return group.targetIDs.isEmpty ? nil : group
+            }
+            if result.groups.isEmpty && !entry.groups.isEmpty { return nil }
+            return result
+        }
     }
     static func studyLabelIssues(_ workspace: ImportWorkspace, _ records: [SeriesAssessment]) -> [String: String] {
         let included = Set(records.filter { $0.status == "Included" }.map(\.id))
@@ -118,7 +177,7 @@ enum NativeConversion {
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
         let statuses = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0.status) })
         var groups: [ScanAssociation] = []
-        for entry in associationEntries(workspace, config, records) {
+        for entry in associationEntries(workspace, config, records, inReview: false) {
             if let issue = entry.issue {
                 throw AssociationError(members: entry.sourceIDs.union(entry.targetIDs), errorDescription: issue)
             }
@@ -291,7 +350,7 @@ enum NativeConversion {
         try GREFieldmaps.checkStaged(records: included, local: stagedLinks, output: output.path)
         var gradients = DatasetGradients()
         for record in included {
-            guard let role = GradientRole(record.output) else { continue }
+            guard let assignment = record.output, let role = GradientRole(assignment) else { continue }
             let stagedImage = publish.appendingPathComponent(artifacts[record.id]!)
             let volumes = try NativeNIfTIHeader.volumeCount(at: stagedImage)
             let local = GradientFiles(image: stagedImage).evidence(volumes: volumes)
@@ -299,7 +358,7 @@ enum NativeConversion {
                 throw Engine.engineError(record.preview + ": Gradient files disappeared after import. Reimport the study.")
             }
             let effective = try gradients.effective(local: local, stem: record.previewStem, output: output.path, volumes: volumes)
-            if let issue = role.issue(effective) { throw Engine.engineError(record.preview + ": " + issue.title) }
+            if let issue = role.issue(effective)?.reviewed(by: byID[record.id]!, for: assignment), issue.blocking { throw Engine.engineError(record.preview + ": " + issue.title) }
         }
         var inheritance = InheritedBOLDTiming()
         for record in included where record.output?.datatype == "func" && record.output?.suffix == "bold" {
@@ -308,7 +367,7 @@ enum NativeConversion {
                 header.timingEvidence(metadata: effective)
             }
             let sparse = config.rules.first(where: { $0.id == record.ruleID })?.sparseBOLD == true
-            if let issue = evidence.issue(metadata: effective, version: workspace.targetBIDSVersion, sparse: sparse), issue.blocking {
+            if let issue = evidence.issue(metadata: effective, version: workspace.targetBIDSVersion, sparse: sparse)?.reviewed(by: byID[record.id]!, for: record.output!), issue.blocking {
                 throw Engine.engineError(record.preview + ": " + issue.title)
             }
         }

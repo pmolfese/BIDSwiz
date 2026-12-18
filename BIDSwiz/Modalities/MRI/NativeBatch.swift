@@ -4,7 +4,7 @@ import Foundation
 
 enum NativeBatch {
     static func convert(input: URL, participant: String, session: String, output: URL, config: ProtocolConfiguration,
-                        version: String, converter: String, cache: URL, progress: NativeProgress) throws -> EngineResponse {
+                        version: String, gePhysioOffset: String = NativePhysiology.GEOffset.defaultText, converter: String, cache: URL, progress: NativeProgress) throws -> EngineResponse {
         guard NativeRules.label(participant), session.isEmpty || NativeRules.label(session) else {
             throw Engine.engineError("Participant and session labels must be alphanumeric.")
         }
@@ -13,6 +13,7 @@ enum NativeBatch {
         guard !source.starts(with: destination), !destination.starts(with: source) else { throw Engine.engineError("Choose a destination outside the DICOM input.") }
         var workspace = try NativeImport.index(paths: [input.path], cache: cache.path, output: output.path, executable: converter, progress: progress)
         guard workspace.studies.count == 1 else { throw Engine.engineError("Each batch row must contain exactly one MR study.") }
+        workspace.gePhysioOffset = gePhysioOffset
         workspace.bidsVersion = version
         workspace.studies[0].participant = participant
         workspace.studies[0].session = session

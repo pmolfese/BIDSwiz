@@ -25,6 +25,7 @@ import Foundation
         try await bulkImport(root)
         try boldTimingChecks(root)
         try diffusionGradientChecks(root)
+        try functionalSeriesWithGradients(root)
         try fieldmapLinkChecks(root)
         try greFieldmapChecks(root)
         try heuristicEchoes(root)
@@ -418,7 +419,7 @@ import Foundation
         let targets = fixture.targets
         let output = root.appendingPathComponent("recordings-bids")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        try fails("An unknown waveform offset must not silently become zero") {
+        try fails("The GE default places this short waveform entirely before the run") {
             _ = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50), to: output)
         }
         let files = try NativePhysiology.write(targets, defaultTiming: PhysioTiming(frequency: 50, start: -0.25), to: output)
@@ -494,6 +495,25 @@ import Foundation
             try check(metadata["IntendedFor"] == .array([.string("bids::" + targetImage)]),
                       "The fieldmap association keeps its selected target when a physiology recording moves")
         }
+
+        let manualOutput = root.appendingPathComponent("manual-physio-export")
+        try FileManager.default.createDirectory(at: manualOutput, withIntermediateDirectories: true)
+        workspace.outputDirectory = manualOutput.path
+        workspace.physiology?[0].assign(to: workspace.series[2].acquisitionID)
+        let sidecar = try workspace.series[0].cachedImageURL().deletingPathExtension().appendingPathExtension("json")
+        try NativeConversion.writeJSON(["RepetitionTime": JSONValue.number(1)], sidecar)
+        let pending = NativeRules.assess(workspace, config)[0]
+        guard let warning = pending.reviewSteps?.first(where: { $0.id == "bold-tr-mismatch" }), let assignment = pending.output else {
+            throw Engine.engineError("Expected the BOLD timing warning before accepting it")
+        }
+        workspace.series[0].setWarning(warning, for: assignment, accepted: true)
+        let restored = try JSONDecoder().decode(ImportWorkspace.self, from: JSONEncoder().encode(workspace))
+        let result = try NativeConversion.convert(workspace: restored, config: config, progress: NativeProgress { _ in })
+        let waveform = "sub-001/ses-01/fmap/sub-001_ses-01_dir-AP_recording-cardiac_physio.tsv.gz"
+        try check(result.files?.contains(waveform) == true && FileManager.default.fileExists(atPath: manualOutput.appendingPathComponent(waveform).path),
+                  "Manual assignment exports the recording beside the selected non-BOLD run")
+        workspace.series[0].setWarning(warning, for: assignment, accepted: false)
+        try check(NativeRules.assess(workspace, config)[0].status == "Needs review", "Undo restores the BOLD timing warning")
     }
 
     static func multiEchoRecordings(_ root: URL) throws {

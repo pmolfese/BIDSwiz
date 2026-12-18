@@ -54,41 +54,83 @@ struct FieldmapLinks {
         return values
     }
 
+    struct Finding {
+        let message: String
+        struct Overlap {
+            let providerImage: String
+            let receivingImage: String
+        }
+        var overlap: Overlap?
+    }
+
+    private struct OutsideEstimate: LocalizedError {
+        let identifier: String
+        let otherImage: String
+        var errorDescription: String? {
+            "B0FieldIdentifier “\(identifier)” also belongs to \(otherImage), outside the selected estimate."
+        }
+    }
+
+    func issues(local: [String: Metadata], output: String) -> [String: String] {
+        findings(local: local, output: output).mapValues(\.message)
+    }
+
     /// Check each participant independently. Only prospective images and claims on
     /// their managed estimates can block the export of an otherwise unrelated visit.
-    func issues(local: [String: Metadata], output: String) -> [String: String] {
+    func findings(local: [String: Metadata], output: String) -> [String: Finding] {
         let root = output.isEmpty ? nil : URL(fileURLWithPath: NSString(string: output).expandingTildeInPath)
         var dataset = FieldmapDataset(root: root, planned: local)
-        var issues: [String: String] = [:]
+        let planned = Dictionary(local.keys.map { (FieldmapDataset.sidecar(for: $0), $0) }, uniquingKeysWith: { first, _ in first })
+        var identifierProviders: [String: String] = [:]
+        var issues: [String: Finding] = [:]
+        func metadata(_ path: String) throws -> Metadata {
+            try dataset.metadata(path) { key, file in
+                if key == "B0FieldIdentifier" { identifierProviders[path] = file }
+            }
+        }
+        func finding(_ error: Error) -> Finding {
+            if let owner = error as? OutsideEstimate, let provider = identifierProviders[owner.otherImage],
+               let source = planned[provider], estimates[owner.identifier]?.contains(source) == true {
+                return Finding(message: owner.localizedDescription, overlap: .init(providerImage: source, receivingImage: owner.otherImage))
+            }
+            if let conflict = error as? FieldmapDataset.AmbiguousField {
+                for provider in [conflict.first, conflict.second] {
+                    if let source = planned[provider], source != conflict.path, generated[source]?[conflict.key] != nil {
+                        return Finding(message: conflict.localizedDescription, overlap: .init(providerImage: source, receivingImage: conflict.path))
+                    }
+                }
+            }
+            return Finding(message: error.localizedDescription)
+        }
         for (participant, paths) in Dictionary(grouping: local.keys, by: { String($0.split(separator: "/")[0]) }) {
             do {
                 var effective: [String: Metadata] = [:]
                 for path in paths {
-                    do { effective[path] = try dataset.metadata(path) }
-                    catch { issues[path] = error.localizedDescription }
+                    do { effective[path] = try metadata(path) }
+                    catch { issues[path] = finding(error) }
                 }
                 guard paths.contains(where: { generated[$0] != nil || effective[$0]?.isEmpty == false }) else { continue }
                 let existing = try dataset.images(participant)
                 let images = existing.union(paths)
                 var owners: [String: Set<String>] = [:]
                 for path in images.sorted() where issues[path] == nil {
-                    if local[path] == nil { effective[path] = try dataset.metadata(path) }
+                    if local[path] == nil { effective[path] = try metadata(path) }
                     do {
                         for id in try Self.strings("B0FieldIdentifier", in: effective[path]!) {
                             owners[id, default: []].insert(path)
                         }
                     } catch {
-                        if local[path] != nil { issues[path] = error.localizedDescription }
+                        if local[path] != nil { issues[path] = finding(error) }
                     }
                 }
                 for path in paths.sorted() where issues[path] == nil {
                     let meta = effective[path]!
                     do {
                         try validate(path, metadata: meta, participant: participant, owners: owners, effective: effective)
-                    } catch { issues[path] = error.localizedDescription }
+                    } catch { issues[path] = finding(error) }
                 }
             } catch {
-                for path in paths where issues[path] == nil { issues[path] = error.localizedDescription }
+                for path in paths where issues[path] == nil { issues[path] = finding(error) }
             }
         }
         return issues
@@ -109,7 +151,7 @@ struct FieldmapLinks {
         let identifiers = try Self.strings("B0FieldIdentifier", in: meta)
         for id in identifiers {
             if let expected = estimates[id], let extra = owners[id]?.subtracting(expected).sorted().first {
-                throw Engine.engineError("B0FieldIdentifier “\(id)” also belongs to \(extra), outside the selected estimate.")
+                throw OutsideEstimate(identifier: id, otherImage: extra)
             }
         }
         for value in try Self.strings("IntendedFor", in: meta) {
@@ -141,7 +183,7 @@ struct FieldmapDataset {
         self.keys = keys
         self.root = root
         for (path, metadata) in planned {
-            let json = String(path.dropLast(path.hasSuffix(".nii.gz") ? 7 : 4)) + ".json"
+            let json = Self.sidecar(for: path)
             let filename = (json as NSString).lastPathComponent
             let dir = String(json.dropLast(filename.count))
             stagedNames[dir, default: []].append(filename)
@@ -182,7 +224,19 @@ struct FieldmapDataset {
         return images
     }
 
-    mutating func metadata(_ path: String) throws -> FieldmapLinks.Metadata {
+    struct AmbiguousField: LocalizedError {
+        let key: String
+        let path: String
+        let first: String
+        let second: String
+        var errorDescription: String? { "Ambiguous inherited \(key) for \(path) in \(first) and \(second)." }
+    }
+
+    static func sidecar(for image: String) -> String {
+        String(image.dropLast(image.hasSuffix(".nii.gz") ? 7 : 4)) + ".json"
+    }
+
+    mutating func metadata(_ path: String, onProvider: (String, String) -> Void = { _, _ in }) throws -> FieldmapLinks.Metadata {
         let parts = path.split(separator: "/")
         let stem = parts.last!.dropLast(path.hasSuffix(".nii.gz") ? 7 : 4)
         let labels = stem.split(separator: "_")
@@ -206,12 +260,13 @@ struct FieldmapDataset {
                 }
                 for (key, value) in decoded[file] ?? [:] {
                     if let other = providers[key] {
-                        throw Engine.engineError("Ambiguous inherited \(key) for \(path) in \(other) and \(file).")
+                        throw AmbiguousField(key: key, path: path, first: other, second: file)
                     }
                     level[key] = value
                     providers[key] = file
                 }
             }
+            for (key, file) in providers { onProvider(key, file) }
             result.merge(level) { _, specific in specific }
             dir += part + "/"
         }
@@ -223,12 +278,21 @@ extension FieldmapLinks {
     static func review(_ records: inout [SeriesAssessment], workspace: ImportWorkspace, config: ProtocolConfiguration) {
         let active = records.indices.filter { records[$0].status == "Included" && !records[$0].preview.isEmpty }
         guard !active.isEmpty else { return }
-        func report(_ text: String, at i: Int, association: Bool = false) {
-            let step = NativeRules.step(association ? "fieldmap-association" : "fieldmap-links", text,
+        func report(_ text: String, at i: Int, association: Bool = false, overlap: Finding.Overlap? = nil) {
+            var step = NativeRules.step(association ? "fieldmap-association" : "fieldmap-links", text,
                                         association ? "Repair the source and target selections in Fieldmap associations."
                                         : "Check the source and target sidecars, rule overrides, and inherited dataset metadata.",
                                         association ? "associations" : "sidecars",
                                         association ? "Review fieldmap associations" : "Review sidecar overrides")
+            if let overlap, let rename = active.first(where: { records[$0].preview == overlap.providerImage }) {
+                let scan = workspace.series[rename]
+                let task = records[rename].output?.datatype == "func" ? " Use task only when the performed task differs." : ""
+                step.title = "The sidecar for series \(scan.number) also applies to \((overlap.receivingImage as NSString).lastPathComponent)."
+                step.instruction = "Give distinct acquisitions distinct acq labels, such as fast and me. For repeats of the same acquisition, use run." + task
+                step.target = "filenameLabels"
+                step.action = "Edit series \(scan.number) filename labels"
+                step.filenameSeriesID = scan.id
+            }
             records[i].reviewSteps?.append(step)
             records[i].issues.append(text)
             records[i].status = "Needs review"
@@ -251,9 +315,9 @@ extension FieldmapLinks {
                     local[record.preview] = fields.merging(links.generated[record.preview] ?? [:]) { _, selected in selected }
                 } catch { report(error.localizedDescription, at: i) }
             }
-            let issues = links.issues(local: local, output: workspace.outputDirectory)
+            let issues = links.findings(local: local, output: workspace.outputDirectory)
             for i in active {
-                if let issue = issues[records[i].preview] { report(issue, at: i) }
+                if let issue = issues[records[i].preview] { report(issue.message, at: i, overlap: issue.overlap) }
             }
         } catch let error as NativeConversion.AssociationError {
             let affected = active.filter { error.members.contains(records[$0].id) }

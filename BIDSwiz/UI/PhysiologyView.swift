@@ -3,73 +3,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private struct PhysiologyReview {
-    let families: [DICOMSeries]
-    let members: [String: [DICOMSeries]]
-    let assessments: [String: SeriesAssessment]
-    let recordings: [PhysioRecording]
-    let targets: [String: NativePhysiology.Target]
-    let stemCounts: [String: Int]
-    let peers: [String: Set<String>]
-
-    init(workspace: ImportWorkspace, assessments: [SeriesAssessment]) {
-        let bold = assessments.filter { $0.status == "Included" && $0.output?.suffix == "bold" }
-        self.assessments = Dictionary(uniqueKeysWithValues: bold.map { ($0.id, $0) })
-        let included = Set(bold.map(\.id))
-        let rows = workspace.series.filter { included.contains($0.id) }
-        members = Dictionary(grouping: rows, by: \.acquisitionID)
-        var seen = Set<String>()
-        families = rows.filter { seen.insert($0.acquisitionID).inserted }
-        recordings = workspace.physiology ?? []
-        let planned = NativePhysiology.targets(workspace, assessments)
-        targets = Dictionary(uniqueKeysWithValues: planned.map { ($0.recording.id, $0) })
-        stemCounts = Dictionary(grouping: planned, by: \.stem).mapValues(\.count)
-        var peers: [String: Set<String>] = [:]
-        for target in planned {
-            let id = target.recording.acquisitionID
-            peers[id, default: []].formUnion(target.conflictingAcquisitionIDs)
-            for other in target.conflictingAcquisitionIDs { peers[other, default: []].insert(id) }
-        }
-        self.peers = peers
-    }
-
-    func namingIssue(_ row: DICOMSeries) -> String? {
-        let others = conflictingFamilies(row)
-        if !others.isEmpty {
-            let series = ([row] + others).map { "Series " + $0.number }.formatted(.list(type: .and))
-            return series + " match the same physiology filename because it omits echo numbers. Give each acquisition a different run number (for example, 1 and 2), or use acquisition labels that describe their scan settings."
-        }
-        if targets.values.contains(where: { $0.recording.acquisitionID == row.acquisitionID && $0.inconsistentLabels }) {
-            return "The images in this acquisition have different BOLD labels. Use a common run number and acquisition label across its echoes. Check the remaining filename fields in Review series if the names still differ."
-        }
-        return nil
-    }
-
-    func conflictingFamilies(_ row: DICOMSeries) -> [DICOMSeries] {
-        families.filter { peers[row.acquisitionID]?.contains($0.acquisitionID) == true }
-    }
-
-    func recordingIssues(_ recording: PhysioRecording, timing: PhysioTiming?) -> [NativePhysiology.RecordingIssue] {
-        guard let timing, let target = targets[recording.id] else { return [] }
-        return target.recordingIssues(timing, duplicate: !target.ambiguous && stemCounts[target.stem, default: 0] > 1)
-    }
-
-    func blockers(_ row: DICOMSeries, linked: [PhysioRecording], timing: PhysioTiming?) -> [String] {
-        guard let timing else { return [] }
-        var reasons: [String] = []
-        let peers = conflictingFamilies(row)
-        if !peers.isEmpty {
-            reasons.append("Filename also matches " + peers.map { "Series " + $0.number }.formatted(.list(type: .and)))
-        }
-        if linked.contains(where: { targets[$0.id]?.inconsistentLabels == true }) { reasons.append("Echo or part labels disagree") }
-        for issue in NativePhysiology.RecordingIssue.allCases {
-            let channels = linked.filter { recordingIssues($0, timing: timing).contains(issue) }.map { $0.channel.capitalized }
-            if !channels.isEmpty { reasons.append(issue.rawValue + " · " + channels.formatted(.list(type: .and))) }
-        }
-        return reasons
-    }
-}
-
 struct PhysiologyView: View {
     static let preferenceKey = "alwaysShowPhysiology"
     @ObservedObject var store: AppStore
@@ -80,7 +13,7 @@ struct PhysiologyView: View {
 
     var body: some View {
         let review = PhysiologyReview(workspace: store.workspace, assessments: store.assessments)
-        let unmatched = review.recordings.filter { review.members[$0.acquisitionID] == nil }
+        let unmatched = review.recordings.filter { !review.isLinked($0) }
         let choices = review.families.map { Selection.acquisition($0.acquisitionID) } + unmatched.map { Selection.recording($0.id) }
         GeometryReader { window in
             HSplitView {
@@ -91,7 +24,7 @@ struct PhysiologyView: View {
                     } else {
                         dropArea
                         if !review.recordings.isEmpty {
-                            Toggle("Export recordings with BOLD runs", isOn: Binding(
+                            Toggle("Export recordings with assigned runs", isOn: Binding(
                                 get: { store.config.enabledPhysiologyTiming != nil },
                                 set: { store.config.exportPhysiology = $0; store.dirty = true; store.refresh() }))
                             Button("Protocol timing defaults…") { showDefaults = true }
@@ -110,9 +43,9 @@ struct PhysiologyView: View {
                         }
                         List(selection: $selection) {
                             if !review.families.isEmpty {
-                                Section("BOLD acquisitions") {
+                                Section("Acquisitions") {
                                     ForEach(review.families) { row in
-                                        let linked = review.recordings.filter { $0.acquisitionID == row.acquisitionID }
+                                        let linked = review.recordings.filter { $0.acquisitionID == row.acquisitionID && review.isLinked($0) }
                                         let timing = store.config.enabledPhysiologyTiming
                                         let reasons = review.blockers(row, linked: linked, timing: timing)
                                         VStack(alignment: .leading, spacing: 4) {
@@ -131,7 +64,7 @@ struct PhysiologyView: View {
                                     ForEach(unmatched) { recording in
                                         VStack(alignment: .leading) {
                                             Text(recording.originalName).lineLimit(2)
-                                            Text(recording.acquisitionID.isEmpty ? "Choose a BOLD acquisition" : "Outside included BOLD runs")
+                                            Text(recording.acquisitionID.isEmpty ? "Choose an acquisition" : "Outside included BOLD runs")
                                                 .font(.caption).foregroundStyle(.secondary)
                                         }.tag(Selection.recording(recording.id))
                                     }
@@ -143,11 +76,11 @@ struct PhysiologyView: View {
                 GeometryReader { viewport in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            if case .acquisition(let id) = selection, let rows = review.members[id], let row = rows.first {
+                            if case .acquisition(let id) = selection, let rows = review.members[id], let row = review.families.first(where: { $0.acquisitionID == id }) {
                                 acquisitionInspector(row, rows: rows, review: review)
                             } else if case .recording(let id) = selection, let recording = unmatched.first(where: { $0.id == id }) {
                                 Text("Recording assignment").font(.title2.bold())
-                                Text(recording.acquisitionID.isEmpty ? "Choose the BOLD run acquired with this recording." : "This recording is skipped while its BOLD acquisition is outside the included runs.")
+                                Text(recording.acquisitionID.isEmpty ? "Choose the run acquired with this recording." : "This recording is linked to a run outside the BOLD list. Use Override run assignment to choose its acquisition.")
                                 recordingEditor(recording, review: review)
                             } else {
                                 ContentUnavailableView("Select an acquisition or recording", systemImage: "waveform")
@@ -186,16 +119,30 @@ struct PhysiologyView: View {
         "Series " + row.number + " · " + (row.headers["SeriesDescription"] ?? row.name)
     }
 
+    private func runLabel(_ row: DICOMSeries, review: PhysiologyReview) -> String {
+        let record = review.assessments[row.id]
+        let role = record?.output.map { $0.datatype + "/" + $0.suffix } ?? "Unassigned"
+        let status = record?.status ?? "Needs review"
+        return seriesTitle(row) + " · " + studyLabel(row) + " · " + role + (status == "Included" ? "" : " · " + status)
+    }
+
     private func studyLabel(_ row: DICOMSeries) -> String {
         guard let study = store.workspace.studies.first(where: { $0.id == row.studyID }) else { return "Study" }
         return "sub-" + study.participant + (study.session.isEmpty ? "" : " · ses-" + study.session)
     }
 
     @ViewBuilder private func acquisitionInspector(_ row: DICOMSeries, rows: [DICOMSeries], review: PhysiologyReview) -> some View {
-        let linked = review.recordings.filter { $0.acquisitionID == row.acquisitionID }
+        let linked = review.recordings.filter { $0.acquisitionID == row.acquisitionID && review.isLinked($0) }
         let records = rows.compactMap { review.assessments[$0.id] }
         let echoes = Set(records.compactMap { $0.output?.entities["echo"].flatMap(Int.init) }).sorted()
         Text(seriesTitle(row)).font(.title2.bold())
+        if !records.contains(where: { $0.status == "Included" }) {
+            Text("Linked recordings will export when this acquisition is included.").foregroundStyle(.secondary)
+            Button("Review acquisition") {
+                store.selectedSeriesIDs = [row.id]
+                store.page = "Review series"
+            }
+        }
         let rules = Set(records.compactMap(\.ruleName)).sorted()
         if !rules.isEmpty {
             LabeledContent(rules.count == 1 ? "Review rule" : "Review rules", value: rules.joined(separator: ", "))
@@ -208,7 +155,7 @@ struct PhysiologyView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         VStack(alignment: .leading, spacing: 8) {
-            Text("BOLD filename labels").font(.headline)
+            Text("Acquisition filename labels").font(.headline)
             Text("BIDSwiz uses the Review labels and adds a run number when acquisitions share a recording filename. You can override the labels for this import.")
                 .font(.caption).foregroundStyle(.secondary)
             ForEach(["run", "acq"], id: \.self) { key in
@@ -220,8 +167,8 @@ struct PhysiologyView: View {
             if let first = records.first {
                 Text((first.preview as NSString).lastPathComponent).font(.caption.monospaced()).textSelection(.enabled)
             }
-            if review.targets.values.contains(where: { $0.recording.acquisitionID == row.acquisitionID && $0.inconsistentLabels }) {
-                Button("Review BOLD series") {
+            if review.targets.values.contains(where: { $0.recording.acquisitionID == row.acquisitionID && $0.needsFilenameReview && $0.inconsistentLabels }) {
+                Button("Review image series") {
                     store.selectedSeriesIDs = Set(rows.map(\.id))
                     store.page = "Review series"
                 }
@@ -235,26 +182,41 @@ struct PhysiologyView: View {
 
     private func recordingEditor(_ recording: PhysioRecording, review: PhysiologyReview) -> some View {
         let overrides = field(recording.id, \.timing, fallback: nil)
-        let assignment = field(recording.id, \.acquisitionID, fallback: "")
+        func assign(_ id: String) {
+            guard let index = store.workspace.physiology?.firstIndex(where: { $0.id == recording.id }) else { return }
+            store.workspace.physiology?[index].assign(to: id)
+            selection = id.isEmpty ? .recording(recording.id) : .acquisition(id)
+            store.refresh()
+        }
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Text(recording.channel.capitalized).font(.headline)
                 Text(recording.originalName).font(.caption).textSelection(.enabled)
-                Picker("BOLD acquisition", selection: Binding(get: { assignment.wrappedValue }, set: { id in
-                    assignment.wrappedValue = id
-                    store.refresh()
-                    selection = id.isEmpty ? .recording(recording.id) : .acquisition(id)
-                })) {
+                Picker("Acquisition", selection: Binding(get: { recording.acquisitionID }, set: assign)) {
                     Text("Choose a run").tag("")
-                    if !recording.acquisitionID.isEmpty && review.members[recording.acquisitionID] == nil {
-                        Text("Outside included BOLD runs").tag(recording.acquisitionID)
+                    if !recording.acquisitionID.isEmpty && !review.boldFamilies.contains(recording.acquisitionID) {
+                        let current = review.allFamilies.first { $0.acquisitionID == recording.acquisitionID }
+                        Text(current.map(seriesTitle) ?? "Outside this import").tag(recording.acquisitionID)
                     }
-                    ForEach(review.families) { row in
-                        let name = review.assessments[row.id]?.ruleName ?? row.name
-                        Text("Series " + row.number + " · " + name + " · " + studyLabel(row)).tag(row.acquisitionID)
+                    ForEach(review.families.filter { review.boldFamilies.contains($0.acquisitionID) }) { row in
+                        Text(runLabel(row, review: review)).tag(row.acquisitionID)
                     }
+                }.disabled(store.busy)
+                Menu("Override run assignment…") {
+                    ForEach(review.allFamilies) { row in
+                        Button(runLabel(row, review: review)) { assign(row.acquisitionID) }
+                    }
+                }.fixedSize().disabled(store.busy)
+                if recording.manualAssignment == true {
+                    Text("Manually assigned for this import.").font(.caption).foregroundStyle(.secondary)
                 }
                 if let target = review.targets[recording.id] {
+                    if target.ambiguous {
+                        let accepted = field(recording.id, \.acceptedFilename, fallback: nil)
+                        Toggle("Use the displayed recording filename despite the naming warning", isOn: Binding(
+                            get: { accepted.wrappedValue == target.filenameOverride },
+                            set: { accepted.wrappedValue = $0 ? target.filenameOverride : nil }))
+                    }
                     let issues = review.recordingIssues(recording, timing: store.config.enabledPhysiologyTiming)
                     ForEach(issues.filter { $0 != .start }, id: \.self) { issue in
                         Label(issue.message(for: target), systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)

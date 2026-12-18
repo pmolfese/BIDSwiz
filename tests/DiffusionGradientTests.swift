@@ -3,6 +3,48 @@
 import Foundation
 
 extension NativeEngineTests {
+    static func functionalSeriesWithGradients(_ root: URL) throws {
+        let fixture = try MRIImportFixture(root: root.appendingPathComponent("functional-gradients"))
+        let names = ["FMRIF epi+ 2.8mm R=1x6 ME=1 TR=500", "DWI labeled series", "rest SBRef"]
+        for (index, name) in names.enumerated() {
+            let stem = fixture.stem(index)
+            try ImageFixture.timingImage(shape: [2, 2, 2, 4], interval: 0.5)
+                .write(to: fixture.images.appendingPathComponent(stem + ".nii"))
+            let metadata: [String: JSONValue] = ["SeriesDescription": .string(name), "SeriesNumber": .number(Double(index)),
+                                                "Modality": .string("MR"), "MultibandAccelerationFactor": .number(6),
+                                                "RepetitionTime": .number(0.5)]
+            try NativeConversion.writeJSON(metadata, fixture.images.appendingPathComponent(stem + ".json"))
+            try fixture.gradientPair(fixture.images, stem: stem, values: MRIImportFixture.bval, vectors: MRIImportFixture.bvec)
+        }
+        var workspace = try fixture.importWorkspace()
+        let bold = BIDSAssignment(datatype: "func", suffix: "bold", entities: ["task": "rest"])
+        let config = ProtocolConfiguration(rules: names.prefix(2).map {
+            MappingRule(name: $0, conditions: [MatchCondition(value: $0)], output: bold)
+        })
+        try check(workspace.series[0].suggestion?.output?.suffix == "bold", "Multiband fMRI with gradients suggests BOLD")
+        let plan = NativeRules.assess(workspace, config)
+        try check(plan.allSatisfy { $0.status == "Included" } && plan[2].output?.suffix == "sbref",
+                  "Review includes functional assignments with incidental gradients")
+        try check(plan[1].reviewSteps?.contains { $0.id == "role-mismatch" && !$0.blocking } == true,
+                  "A BOLD rule takes precedence over a DWI suggestion")
+        workspace.series[1].override = bold
+        try check(NativeRules.assess(workspace, ProtocolConfiguration())[1].status == "Included",
+                  "A per-series BOLD override takes precedence over a DWI suggestion")
+
+        let result = try NativeBatch.convert(input: fixture.input, participant: "01", session: "", output: fixture.output,
+                                             config: config, version: "1.11.2", converter: fixture.converter.path,
+                                             cache: fixture.root.appendingPathComponent("batch"), progress: NativeProgress { _ in })
+        let published = result.assessments?.filter { $0.status == "Included" } ?? []
+        try check(published.count == 2, "Batch includes both BOLD rules")
+        for record in published {
+            let image = fixture.output.appendingPathComponent(record.preview)
+            try check(record.preview.contains("/func/") && record.previewStem.hasSuffix("_bold") &&
+                      FileManager.default.fileExists(atPath: image.path), "Batch publishes the assigned BOLD image")
+            let files = GradientFiles(image: image)
+            try check(files.bval == nil && files.bvec == nil, "BOLD export omits incidental gradient files")
+        }
+    }
+
     static func diffusionGradientChecks(_ root: URL) throws {
         let fm = FileManager.default
         let fixture = try MRIImportFixture(root: root.appendingPathComponent("diffusion-gradients"))

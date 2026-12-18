@@ -38,7 +38,7 @@ struct MappingRule: Codable, Identifiable, Equatable {
     var blockedReasons: [String] = []
 }
 
-struct AssociationRecipe: Codable, Identifiable {
+struct AssociationRecipe: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var name: String
     var sourceRuleIDs: [String]
@@ -66,11 +66,29 @@ struct PhysioRecording: Codable, Identifiable {
         let frequency: Double
     }
 
+    struct FilenameOverride: Codable, Equatable {
+        let stem: String
+        let conflictingAcquisitionIDs: Set<String>
+        let inconsistentLabels: Bool
+    }
+    var acceptedFilename: FilenameOverride?
+
     var acquisitionID: String {
         didSet {
-            if acquisitionID != oldValue, onsetTrigger != nil { timing?.start = nil }
+            if acquisitionID != oldValue {
+                acceptedFilename = nil
+                manualAssignment = nil
+                if onsetTrigger != nil { timing?.start = nil }
+            }
         }
     }
+    // Older imports contain scanner matches only. A manual choice can also target a non-BOLD run.
+    private(set) var manualAssignment: Bool?
+    mutating func assign(to acquisition: String) {
+        acquisitionID = acquisition
+        manualAssignment = acquisition.isEmpty ? nil : true
+    }
+
     let channel: String
     let file: URL
     let originalName: String
@@ -131,6 +149,17 @@ struct DICOMSeries: Codable, Identifiable {
     var volumeCount: Int?
     var volumeEvidence: String
     var override: BIDSAssignment?
+    var acceptedWarnings: [String: String]?
+
+    func accepts(_ step: ReviewStep, for output: BIDSAssignment) -> Bool {
+        acceptedWarnings?[step.warningKey(for: output)] == step.title
+    }
+
+    mutating func setWarning(_ step: ReviewStep, for output: BIDSAssignment, accepted: Bool) {
+        var warnings = acceptedWarnings ?? [:]
+        warnings[step.warningKey(for: output)] = accepted ? step.title : nil
+        acceptedWarnings = warnings.isEmpty ? nil : warnings
+    }
     var filenameLabels: [String: String]?
     var suggestion: AssignmentSuggestion?
     /// NIfTI produced by dcm2niix at import. Older workspaces may lack the cache path.
@@ -142,7 +171,13 @@ struct DICOMSeries: Codable, Identifiable {
     var sourceSeriesID: String?
     var multiEchoIndex: Int?
     var echoNumberFromFilename: Bool?
-    var acquisitionID: String { sourceSeriesID ?? id }
+    struct ReviewedEcho: Codable {
+        let acquisition: String
+        let index: Int
+    }
+    var reviewedEcho: ReviewedEcho?
+    var acquisitionID: String { reviewedEcho?.acquisition ?? sourceSeriesID ?? id }
+    var echoIndex: Int? { reviewedEcho?.index ?? multiEchoIndex }
 
     func cachedImageURL() throws -> URL {
         guard let convertedImage, !convertedImage.isEmpty else {
@@ -193,14 +228,27 @@ struct StudyAssignment: Codable, Identifiable {
     }
 }
 
-struct ScanAssociation: Codable, Identifiable {
+struct ScanAssociation: Codable, Identifiable, Equatable {
     var id = UUID().uuidString
     var name: String
     var sourceIDs: [String]
     var targetIDs: [String]
+    var addedFromReview: Bool?
+}
+
+/// A local replacement for one target of an estimate. Other targets still share
+/// the original estimate, including when its sources comprise multiple echoes.
+struct AssociationPairEdit: Codable, Identifiable, Equatable {
+    var id = UUID().uuidString
+    var owner: AssociationEntry.ID
+    var originalGroupID: String
+    var originalTargetID: String
+    var replacement: ScanAssociation
 }
 
 struct ImportWorkspace: Codable {
+    /// Snapshot of the Mac preference for review and export. An empty string requests manual timing.
+    var gePhysioOffset: String?
     var physiology: [PhysioRecording]?
     var bidsVersion: String?
     var series: [DICOMSeries] = []
@@ -212,6 +260,9 @@ struct ImportWorkspace: Codable {
     var inputPaths: [String]?
     var autoAssociateBlips: Bool?
     var dismissedAutomaticAssociationIDs: Set<String>?
+    var dismissedAutomaticTargets: [String: Set<String>]?
+    var associationPairEdits: [AssociationPairEdit]?
+    var disconnectedPairs: Set<ScanPairKey>?
 }
 
 struct SeriesAssessment: Codable, Identifiable {
@@ -219,11 +270,17 @@ struct SeriesAssessment: Codable, Identifiable {
     var status: String
     var issues: [String]
     var matchedRuleIDs: [String]
-    /// Keep mapped scans available for repairing the very links that blocked them.
-    var availableForAssociation: Bool {
+    /// A missing task label blocks export, but the scan’s correction role is already known in Review.
+    func availableForAssociation(inReview: Bool) -> Bool {
         if status == "Included" { return true }
         guard status == "Needs review", let blocking = reviewSteps?.filter(\.blocking), !blocking.isEmpty else { return false }
-        return blocking.allSatisfy { ["fieldmap-association", "fieldmap-links"].contains($0.id) }
+        return blocking.allSatisfy { step in
+            switch step.id {
+            case "fieldmap-association", "fieldmap-links": return true
+            case "missing-task": return inReview && output?.datatype == "func"
+            default: return false
+            }
+        }
     }
     var greMembers: [String]?
     var previewStem: String { String(preview.dropLast(preview.hasSuffix(".nii.gz") ? 7 : 4)) }
@@ -241,6 +298,20 @@ struct ReviewStep: Codable, Identifiable {
     var target: String
     var action: String
     var blocking: Bool
+    var filenameSeriesID: String?
+
+    var allowsOverride: Bool {
+        ["role-mismatch", "gradient-reference", "header-warning", "volume-evidence", "echo-index"].contains(id) ||
+            (id.hasPrefix("bold-") && id != "bold-evidence")
+    }
+
+    func warningKey(for output: BIDSAssignment) -> String { output.datatype + "/" + output.suffix + "/" + id }
+
+    func reviewed(by series: DICOMSeries, for output: BIDSAssignment) -> Self {
+        var step = self
+        if allowsOverride && series.accepts(self, for: output) { step.blocking = false }
+        return step
+    }
 }
 
 struct InspectorFocusRequest: Equatable {

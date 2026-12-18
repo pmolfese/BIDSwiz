@@ -37,12 +37,13 @@ struct MultiEchoNamingTests {
 
         let blip = ReviewFixture.blipRule
         for i in study.series.indices where study.series[i].sourceSeriesID == "reverse" {
-            study.series[i].filenameLabels = ["dir": "blip"]
+            study.series[i].filenameLabels = ["dir": "blip", "acq": "me"]
         }
         let renamed = NativeRules.assess(study, ProtocolConfiguration(rules: [ReviewFixture.echoRule, blip]))
         #expect(renamed.suffix(2).allSatisfy { $0.preview.contains("_dir-blip_epi.") && $0.ruleID == blip.id })
         #expect(Set(renamed.suffix(2).compactMap { $0.output?.entities["echo"] }) == ["1", "2"])
         let edited = schema.reasons(record: renamed[last], series: study.series[last], rule: blip)
+        #expect(edited.contains { $0.token == "acq-meEcho2" && $0.detail.contains("single acquisition label") })
         #expect(edited.contains { $0.token == "dir-blip" && $0.detail.contains("Review") && $0.detail.contains("j-") })
     }
 

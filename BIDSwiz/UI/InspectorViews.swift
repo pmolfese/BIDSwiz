@@ -10,25 +10,47 @@ import AppKit
 
 struct BulkFilenameInspector: View {
     @ObservedObject var store: AppStore
+    var acquisition: DICOMSeries?
+    @Environment(\.dismiss) private var dismiss
     @State private var chosenField = ""
     @State private var draft = ""
 
     var body: some View {
-        let fields = store.selectedFilenameFields
-        let field = fields.contains(chosenField) ? chosenField : (fields.first ?? "")
-        let selected = store.assessments.filter { store.selectedSeriesIDs.contains($0.id) }
+        let ids: Set<String>
+        if let acquisition {
+            let mapped = Set(store.assessments.filter { $0.output != nil && $0.status != "Excluded" }.map(\.id))
+            ids = Set(store.workspace.series.filter {
+                $0.studyID == acquisition.studyID && $0.acquisitionID == acquisition.acquisitionID && mapped.contains($0.id)
+            }.map(\.id))
+        } else {
+            ids = store.selectedSeriesIDs
+        }
+        let fields = store.filenameFields(for: ids)
+        let preferred = acquisition != nil && fields.contains("acq") ? "acq" : (fields.first ?? "")
+        let field = fields.contains(chosenField) ? chosenField : preferred
+        let selected = store.assessments.filter { ids.contains($0.id) }
         let values = Set(selected.map { $0.output?.entities[field] ?? "" })
         let current = values.count == 1 ? (values.first ?? "") : "Mixed values"
         let label = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let valid = NativeRules.validFilenameLabel(label, for: field)
         let apply = {
-            guard valid, !store.busy else { return }
-            store.setSelectedFilenameLabel(label, for: field)
+            let submitted = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !store.busy, NativeRules.validFilenameLabel(submitted, for: field) else { return }
+            store.setFilenameLabel(submitted, for: field, seriesIDs: ids)
             draft = ""
+            if acquisition != nil { dismiss() }
         }
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("\(store.selectedSeriesIDs.count) series selected").font(.title2.bold())
+                if let acquisition {
+                    HStack {
+                        Text("Series \(acquisition.number) · \(AssociationPairings.scanName(acquisition))").font(.title2.bold())
+                        Spacer()
+                        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                    }
+                } else {
+                    Text("\(ids.count) series selected").font(.title2.bold())
+                }
                 Text("Edit filename labels").font(.headline)
                 if fields.isEmpty {
                     Text("Select scans with a shared BIDS filename field.").foregroundStyle(.secondary)
@@ -39,14 +61,14 @@ struct BulkFilenameInspector: View {
                     LabeledContent("Current value", value: current.isEmpty ? "Unset" : current)
                     TextField("New \(field) label", text: $draft).onSubmit(apply)
                     if !label.isEmpty && !valid {
-                        Text(field == "part" ? "Choose mag, phase, real, or imag." : "Enter a label using letters and numbers only.")
+                        Text(field == "run" ? "Enter a positive whole run number." : field == "part" ? "Choose mag, phase, real, or imag." : "Enter a label using letters and numbers only.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Button("Apply to \(selected.count) scans", action: apply).buttonStyle(.borderedProminent).disabled(!valid || store.busy)
+                    Button(selected.count == 1 ? "Apply to this scan" : "Apply to \(selected.count) scans", action: apply).buttonStyle(.borderedProminent).disabled(!valid || store.busy)
                     if store.workspace.series.contains(where: {
-                        store.selectedSeriesIDs.contains($0.id) && $0.filenameLabels?[field] != nil
+                        ids.contains($0.id) && $0.filenameLabels?[field] != nil
                     }) {
-                        Button("Restore inherited \(field) labels") { store.setSelectedFilenameLabel(nil, for: field); draft = "" }
+                        Button("Restore inherited \(field) labels") { store.setFilenameLabel(nil, for: field, seriesIDs: ids); draft = "" }
                     }
                     Text("Changes apply to the selected scans in this import.").font(.caption).foregroundStyle(.secondary)
                     let planned = selected.filter { !$0.preview.isEmpty }
@@ -61,8 +83,10 @@ struct BulkFilenameInspector: View {
                         }
                     }
                 }
-                Divider()
-                Button("Restore default decisions") { store.setDecision("rule", for: store.selectedSeriesIDs) }
+                if acquisition == nil {
+                    Divider()
+                    Button("Restore default decisions") { store.setDecision("rule", for: ids) }
+                }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
         }
     }
@@ -71,6 +95,7 @@ struct BulkFilenameInspector: View {
 struct SeriesInspector: View {
     @ObservedObject var store: AppStore
     var series: DICOMSeries
+    @State private var filenameAcquisition: DICOMSeries?
     @State private var overrideOpen = false
     @State private var overrideTarget = "next"
     @State private var ruleTab = RuleEditor.Section.match
@@ -96,12 +121,12 @@ struct SeriesInspector: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if ruleTab == .match {
                             if series.decision != "rule" || assessment?.status == "Excluded" ||
-                                assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence", "role-mismatch"].contains($0.id) && $0.blocking }) == true {
+                                assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence"].contains($0.id) && $0.blocking }) == true {
                                 GroupBox {
                                     VStack(alignment: .leading, spacing: 10) {
                                         Text("Series decision").font(.headline)
                                         if series.decision == "exclude" || assessment?.status == "Excluded" ||
-                                            assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence", "role-mismatch"].contains($0.id) && $0.blocking }) == true {
+                                            assessment?.reviewSteps?.contains(where: { ["header-warning", "volume-evidence"].contains($0.id) && $0.blocking }) == true {
                                             Button("Include this acquisition") { store.includeSeries(series.id) }
                                         }
                                         if series.decision == "include", rule?.action == "exclude" {
@@ -131,7 +156,26 @@ struct SeriesInspector: View {
                             if let steps = assessment?.reviewSteps, !steps.isEmpty {
                                 VStack(alignment: .leading, spacing: 10) {
                                     ForEach(steps) { step in
-                                        ReviewStepCard(step: step) { navigate(step.target, proxy: proxy) }
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            let accepted = assessment?.output.map { series.accepts(step, for: $0) } ?? false
+                                            if accepted {
+                                                DisclosureGroup("Warning overridden for this series") {
+                                                    Text(step.title).font(.caption)
+                                                }
+                                            } else {
+                                                ReviewStepCard(step: step) { navigate(step.target, proxy: proxy) }
+                                            }
+                                            if step.allowsOverride, let output = assessment?.output {
+                                                Button(accepted ? "Undo warning override" : "Override warning for this series") {
+                                                    store.updateSeries(series.id) { $0.setWarning(step, for: output, accepted: !accepted) }
+                                                }.disabled(store.busy)
+                                            } else if step.id == "conflicting-rules" {
+                                                Button("Override assignment for this series…") {
+                                                    overrideTarget = "datatype"
+                                                    overrideOpen = true
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -154,7 +198,7 @@ struct SeriesInspector: View {
                                     }.font(.caption)
                                 }
                             }
-                            Text("Choose Include or Exclude to apply the rule. Press Return to apply text edits.").font(.caption).foregroundStyle(.secondary)
+                            Text("Use Apply rule to save your edits, or press Return in a text field.").font(.caption).foregroundStyle(.secondary)
                             RuleEditor(store: store, section: $ruleTab, initial: rule ?? store.newRule(for: series), sourceSeries: series, focusRequest: ruleFocus, onFocus: { target in
                                 withAnimation { proxy.scrollTo("rule-" + target, anchor: .center) }
                             }) { store.applyRule($0) }
@@ -198,6 +242,9 @@ struct SeriesInspector: View {
                     await Task.yield()
                     navigate(request.target, proxy: proxy)
                 }
+                    .sheet(item: $filenameAcquisition) { acquisition in
+                        BulkFilenameInspector(store: store, acquisition: acquisition).frame(width: 480, height: 330)
+                    }
                     .sheet(isPresented: $overrideOpen) { OverrideView(store: store, series: series, initial: assessment?.output ?? BIDSAssignment(), focusTarget: overrideTarget) }
             }
         }
@@ -209,7 +256,10 @@ struct SeriesInspector: View {
             if assessment?.reviewSteps?.contains(where: { $0.target == "rules" && $0.blocking }) == true { target = "rules" }
             else if assessment?.reviewSteps?.contains(where: { $0.target == "override:run" }) == true { target = "override:run" }
         }
-        if target == "associations" {
+        if (target == "filenameLabels" || target == "next"),
+           let id = assessment?.reviewSteps?.first(where: { $0.blocking && $0.filenameSeriesID != nil })?.filenameSeriesID {
+            filenameAcquisition = store.workspace.series.first { $0.id == id }
+        } else if target == "associations" {
             store.page = "Fieldmap associations"
         } else if target == "rules" {
             ruleTab = .match
@@ -435,7 +485,10 @@ struct RuleEditor: View {
             else if draft.action == "include" { namingFields }
             else { Text("Excluded scans have no output filename.").foregroundStyle(.secondary) }
             if let localError { Text(localError).font(.caption).foregroundStyle(.red) }
-            Text("Matches \(store.impact(draft)) series").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Apply rule", action: applyRule).disabled(store.busy)
+                Text("Matches \(store.impact(draft)) series").font(.caption).foregroundStyle(.secondary)
+            }
         }.textFieldStyle(.roundedBorder)
         .onSubmit { applyRule() }
         .task(id: focusRequest?.id) {
@@ -635,7 +688,7 @@ struct ProtocolSettingsView: View {
             VStack(alignment: .leading) {
                 HStack { Text("Edit reusable rule").font(.title2.bold()); Spacer(); Button("Close") { editing = nil } }.padding()
                 RuleSectionPicker(section: $ruleTab).padding(.horizontal)
-                Text("Choose Include or Exclude to apply the rule. Press Return to apply text edits.").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                Text("Use Apply rule to save your edits, or press Return in a text field.").font(.caption).foregroundStyle(.secondary).padding(.horizontal)
                 ScrollView { RuleEditor(store: store, section: $ruleTab, initial: rule) { store.applyRule($0); editing = nil }.padding() }
             }.frame(width: 520, height: 720)
         }

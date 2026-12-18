@@ -52,6 +52,7 @@ import Combine
             let converter = NativeConverterLocation.resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "")
             guard converter.isAvailable else { throw Engine.engineError("Choose dcm2niix in BIDSwiz Settings first.") }
             let version = UserDefaults.standard.string(forKey: NativeFilenameSchema.preferenceKey) ?? NativeFilenameSchema.defaultVersion
+            let geOffset = UserDefaults.standard.string(forKey: NativePhysiology.GEOffset.preferenceKey) ?? NativePhysiology.GEOffset.defaultText
             let job = UUID()
             running = true; stopRequested = false
             jobs.register(job) { self.stop() }
@@ -65,7 +66,7 @@ import Combine
                         let cache = try ImportCache(session: jobs.cache)
                         let work = Task.detached(priority: .userInitiated) {
                             try NativeBatch.convert(input: row.input, participant: row.participant, session: row.session,
-                                output: output, config: config, version: version, converter: converter.path, cache: cache.directory,
+                                output: output, config: config, version: version, gePhysioOffset: geOffset, converter: converter.path, cache: cache.directory,
                                 progress: NativeProgress { update in Task { @MainActor in
                                     if self.running && self.rows.indices.contains(i) && self.rows[i].result == "Processing…" { self.progress = update }
                                 } })
