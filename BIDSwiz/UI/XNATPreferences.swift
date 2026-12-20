@@ -70,57 +70,103 @@ struct XNATPreferences: View {
 }
 
 private struct XNATSignIn: View {
+    private enum Method { case password, alias }
+
     let site: XNATSite?
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var settings = XNATSettings.shared
     @State private var name = ""
     @State private var address = ""
+    @State private var method = Method.password
+    @State private var username = ""
+    @State private var password = ""
     @State private var alias = ""
     @State private var secret = ""
     @State private var remember = false
     @State private var error: String?
     @State private var job: Task<Void, Never>?
 
+    private var ready: Bool {
+        guard !settings.changing, !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        switch method {
+        case .password: return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+        case .alias: return !alias.isEmpty && !secret.isEmpty
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             Text("Connect to XNAT").font(.title2.bold())
             Form {
-                TextField("Server name", text: $name, prompt: Text("Imaging lab"))
                 TextField("Server URL", text: $address, prompt: Text("https://xnat.example.org")).disabled(site != nil)
-                if let site { Text("Account: " + site.account) }
-                TextField("Alias", text: $alias)
-                SecureField("Secret", text: $secret)
+                TextField("Server name", text: $name, prompt: Text("Optional"))
+                Picker("Sign in with", selection: $method) {
+                    Text("Password").tag(Method.password)
+                    Text("Alias token").tag(Method.alias)
+                }.pickerStyle(.segmented)
+                if method == .password {
+                    TextField("Username", text: $username)
+                    SecureField("Password", text: $password)
+                } else {
+                    if let site { Text("Account: " + site.account) }
+                    TextField("Alias", text: $alias)
+                    SecureField("Secret", text: $secret)
+                }
                 Toggle("Keep me signed in on this Mac", isOn: $remember)
             }.textFieldStyle(.roundedBorder).disabled(settings.changing)
-            Text("Use Manage Alias Tokens in your XNAT account to create an alias and secret. Leave your account password out of these fields.")
-            Text(remember ? "Keychain stores the alias and secret until you sign out. You’ll need a new token when this one expires." :
-                    "The token stays in memory for this launch. The server address, name and account are saved on this Mac.")
+            Text(method == .password
+                 ? "BIDSwiz uses your password once to request an alias token from XNAT. It never saves your password."
+                 : "In your XNAT web account, open Manage Alias Tokens and paste the alias and secret here.")
+            Text(remember ? "Keychain saves the token on this Mac. Sign in again when it expires." :
+                    "The token stays in memory until you quit. BIDSwiz saves the server and account name on this Mac.")
                 .foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
                 if settings.changing { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Cancel") { job?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Sign in") {
-                    error = nil
-                    job = Task {
-                        do {
-                            let token = XNATToken(alias: alias.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                  secret: secret.trimmingCharacters(in: .whitespacesAndNewlines))
-                            try await settings.connect(site, name: name, address: address, token: token, remember: remember)
-                            secret = ""; alias = ""
-                            dismiss()
-                        } catch { self.error = error.localizedDescription }
-                    }
-                }.keyboardShortcut(.defaultAction).disabled(settings.changing || alias.isEmpty || secret.isEmpty || address.isEmpty)
+                Button("Sign in", action: signIn).keyboardShortcut(.defaultAction).disabled(!ready)
             }
         }
         .padding(24).frame(width: 480)
         .onAppear {
             name = site?.name ?? ""
             address = site?.base.absoluteString ?? ""
+            username = site?.account ?? ""
             remember = site?.remembered ?? false
         }
+        .onChange(of: method) {
+            password = ""
+            secret = ""
+            error = nil
+        }
+        .onDisappear {
+            job?.cancel()
+            password = ""
+            secret = ""
+        }
         .interactiveDismissDisabled(settings.changing)
+    }
+
+    private func signIn() {
+        let credentials: XNATCredentials
+        switch method {
+        case .password:
+            credentials = .password(username: username, password: password)
+            password = ""
+        case .alias:
+            credentials = .alias(XNATToken(alias: alias.trimmingCharacters(in: .whitespacesAndNewlines),
+                                           secret: secret.trimmingCharacters(in: .whitespacesAndNewlines)))
+            secret = ""
+        }
+        error = nil
+        job = Task {
+            do {
+                try await settings.connect(site, name: name, address: address, credentials: credentials, remember: remember)
+                dismiss()
+            } catch is CancellationError {
+                return
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }

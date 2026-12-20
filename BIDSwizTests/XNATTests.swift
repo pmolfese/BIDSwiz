@@ -7,6 +7,7 @@ import Testing
 struct XNATTests {
     private let server = URL(string: "https://demo.example/xnat")!
     private let token = XNATToken(alias: "demo", secret: "test-secret")
+    private let passwordLogin = XNATCredentials.password(username: " researcher ", password: " pa:ss ")
 
     private final class Vault: XNATVault {
         var items: [UUID: XNATToken] = [:]
@@ -19,6 +20,8 @@ struct XNATTests {
         var expireOnce = true
         var wrongSize = false
         var user = "researcher"
+        var issuance: Result<String, XNATError> = .success(#"{"alias":"demo","secret":"test-secret","singleUse":false,"id":1}"#)
+        func respondToIssue(_ result: Result<String, XNATError>) { issuance = result }
         func changeUser() { user = "other" }
         func corruptListing() { wrongSize = true }
 
@@ -28,6 +31,15 @@ struct XNATTests {
             #expect(url.host == "demo.example")
             #expect(url.scheme == "https")
             #expect(!url.absoluteString.contains("test-secret"))
+            if url.path == "/xnat/data/services/tokens/issue" {
+                #expect(request.httpMethod == "GET")
+                #expect(url.absoluteString == "https://demo.example/xnat/data/services/tokens/issue")
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Basic " + Data("researcher: pa:ss ".utf8).base64EncodedString())
+                #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
+                #expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-store")
+                #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+                return Data(try issuance.get().utf8)
+            }
             if request.httpMethod == "POST" {
                 #expect(url.path == "/xnat/data/JSESSION")
                 #expect(request.value(forHTTPHeaderField: "Authorization") == "Basic " + Data("demo:test-secret".utf8).base64EncodedString())
@@ -77,13 +89,70 @@ struct XNATTests {
         }
     }
 
+    @Test("Password sign-in exchanges credentials once. Only the alias is used to reconnect.")
+    func passwordSignIn() async throws {
+        let vault = Vault(), http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: vault)
+        let site = try await client.connect(credentials: passwordLogin, name: "Lab", existing: nil, remember: true)
+        #expect(site.account == "researcher")
+        #expect(site.remembered)
+        #expect(vault.items[site.id]?.alias == token.alias)
+        #expect(vault.items[site.id]?.secret == token.secret)
+        let preferences = String(decoding: try JSONEncoder().encode(site), as: UTF8.self)
+        #expect(!preferences.contains("pa:ss") && !preferences.contains(token.secret))
+        let relaunched = XNATConnection(base: server, saved: site, transport: http, vault: vault)
+        let projects = try await relaunched.projects()
+        #expect(projects.count == 2)
+        let requests = await http.requests
+        #expect(requests.filter { $0.url?.lastPathComponent == "issue" }.count == 1)
+        #expect(requests.filter { $0.httpMethod == "POST" }.count == 3)
+    }
+
+    @Test("Temporary sign-in and consumed single-use aliases stay out of Keychain")
+    func passwordWithoutStorage() async throws {
+        let vault = Vault(), http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: vault)
+        let first = try await client.connect(credentials: passwordLogin, name: "Lab", existing: nil, remember: false)
+        #expect(vault.items.isEmpty)
+        await http.respondToIssue(.success(#"{"alias":"demo","secret":"test-secret","singleUse":true}"#))
+        let session = try await client.connect(credentials: passwordLogin, name: "Lab", existing: first, remember: true)
+        #expect(!session.remembered)
+        await #expect(throws: XNATError.signIn) { try await client.projects() }
+        #expect(vault.items.isEmpty)
+    }
+
+    @Test("Failed token issuance never falls back to password authentication or changes saved access")
+    func rejectedPassword() async throws {
+        let vault = Vault(), http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: vault)
+        let first = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: true)
+        await http.respondToIssue(.failure(.signIn))
+        await #expect(throws: XNATError.passwordRejected) {
+            try await client.connect(credentials: passwordLogin, name: "Lab", existing: first, remember: true)
+        }
+        let failures: [Result<String, XNATError>] = [
+            .failure(.denied), .failure(.response), .success("<html>Login</html>"),
+            .success(#"{"alias":"invalid","secret":""}"#), .success(#"{"secret":"test-secret"}"#)
+        ]
+        for failure in failures {
+            await http.respondToIssue(failure)
+            await #expect(throws: XNATError.tokenIssuance) {
+                try await client.connect(credentials: passwordLogin, name: "Lab", existing: first, remember: false)
+            }
+        }
+        let requests = await http.requests
+        #expect(requests.count == 3 + failures.count)
+        #expect(requests.dropFirst(2).allSatisfy { $0.url?.lastPathComponent == "issue" })
+        #expect(vault.items[first.id]?.secret == token.secret)
+    }
+
     @Test("A temporary session never saves a token. Saved access renews once and is bound to the account.")
     func credentials() async throws {
         let vault = Vault(), http = Server()
         let client = XNATConnection(base: server, transport: http, vault: vault)
-        let first = try await client.connect(token: token, name: "Lab", existing: nil, remember: false)
+        let first = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
         #expect(vault.items.isEmpty)
-        let site = try await client.connect(token: token, name: "Lab", existing: first, remember: true)
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: first, remember: true)
         #expect(vault.items[site.id]?.secret == token.secret)
         let encoded = try JSONEncoder().encode(site)
         #expect(!String(decoding: encoded, as: UTF8.self).contains(token.secret))
@@ -109,7 +178,7 @@ struct XNATTests {
     func downloads() async throws {
         let http = Server()
         let client = XNATConnection(base: server, transport: http, vault: Vault())
-        let site = try await client.connect(token: token, name: "Lab", existing: nil, remember: false)
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
         let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "Demo"), connection: client)
         let root = try ArchiveFixture()
         let quiet = NativeProgress { _ in }

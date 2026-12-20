@@ -27,14 +27,14 @@ import Combine
         defaults.set(try? JSONEncoder().encode(sites), forKey: key)
     }
 
-    func connect(_ existing: XNATSite?, name: String, address: String, token: XNATToken, remember: Bool) async throws {
+    func connect(_ existing: XNATSite?, name: String, address: String, credentials: XNATCredentials, remember: Bool) async throws {
         guard !changing else { return }
         changing = true
         defer { changing = false }
         let base = try XNATSite.address(address)
         let client = existing.flatMap(connection) ?? XNATConnection(base: base)
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let site = try await client.connect(token: token, name: label.isEmpty ? base.host ?? "XNAT" : label,
+        let site = try await client.connect(credentials: credentials, name: label.isEmpty ? base.host ?? "XNAT" : label,
                                             existing: existing, remember: remember)
         if let i = sites.firstIndex(where: { $0.id == site.id }) { sites[i] = site }
         else { sites.append(site) }

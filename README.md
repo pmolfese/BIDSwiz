@@ -34,7 +34,7 @@ open .build/BIDSwiz.app
 
 ## From the scanner to a dataset
 
-**XNAT in the development build.** In **BIDSwiz → Settings → Plug-ins**, add an HTTPS server and sign in with an XNAT alias and secret. Select **XNAT** in Import to browse projects or open a scan-level `.xcat` catalog. Download one MR session for review or send several to Batch. The [XNAT guide](docs/workflow-reference.md#xnat-import) covers optional Keychain storage, catalog compatibility, and retrying a transfer.
+**XNAT in the development build.** In **BIDSwiz → Settings → Plug-ins**, add an HTTPS server and sign in with your XNAT username and password. BIDSwiz requests an alias token automatically. You can also enter a token from your XNAT account. Select **XNAT** in Import to browse projects or open a scan-level `.xcat` catalog. Download one MR session for review or send several to Batch. The [XNAT guide](docs/workflow-reference.md#xnat-import) covers optional Keychain storage, catalog compatibility, and retrying a transfer.
 
 **Import once.** Drop a study folder or a ZIP, tar, or tgz archive. For a typical single folder, dcm2niix reads the DICOMs in place. BIDSwiz keeps the converted images in a local review cache, ready for previews and export.
 

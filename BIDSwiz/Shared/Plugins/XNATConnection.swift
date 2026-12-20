@@ -43,6 +43,17 @@ enum XNATPath {
 struct XNATToken: Codable {
     let alias: String
     let secret: String
+    var singleUse: Bool?
+
+    var isValid: Bool {
+        !alias.isEmpty && !secret.isEmpty && !alias.contains(":") &&
+        !alias.contains(where: \.isWhitespace) && !secret.contains(where: \.isWhitespace)
+    }
+}
+
+enum XNATCredentials {
+    case password(username: String, password: String)
+    case alias(XNATToken)
 }
 
 protocol XNATVault {
@@ -95,9 +106,12 @@ struct XNATKeychain: XNATVault {
 
 enum XNATError: LocalizedError {
     case signIn, denied, response, unavailable, changed, disabled
+    case passwordRejected, tokenIssuance
     var errorDescription: String? {
         switch self {
         case .signIn: return "Sign in again in Settings → Plug-ins → XNAT, then retry."
+        case .passwordRejected: return "Check your XNAT username and password. If your site requires browser sign-in, choose Alias token."
+        case .tokenIssuance: return "XNAT couldn’t issue an alias token. Check the server URL or choose Alias token to enter one from your XNAT account."
         case .denied: return "XNAT denied access. Check your project and scan permissions."
         case .response: return "Unexpected XNAT response. Check the server URL, API access and sign-in method."
         case .unavailable: return "XNAT could not complete the transfer. Check the server and network, then retry."
@@ -182,12 +196,36 @@ actor XNATConnection {
         self.vault = vault
     }
 
-    private func authenticate(_ token: XNATToken) async throws -> (String, String) {
-        guard !token.alias.isEmpty, !token.secret.isEmpty, !token.alias.contains(":") else { throw XNATError.signIn }
-        var request = URLRequest(url: base.appendingPathComponent("data/JSESSION"))
-        request.httpMethod = "POST"
-        let encoded = Data((token.alias + ":" + token.secret).utf8).base64EncodedString()
+    private func basicRequest(_ path: String, user: String, secret: String) -> URLRequest {
+        var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData)
+        let encoded = Data((user + ":" + secret).utf8).base64EncodedString()
         request.setValue("Basic " + encoded, forHTTPHeaderField: "Authorization")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        return request
+    }
+
+    private func issueToken(username: String, password: String) async throws -> XNATToken {
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty, !user.contains(":"), !password.isEmpty else { throw XNATError.passwordRejected }
+        var request = basicRequest("data/services/tokens/issue", user: user, secret: password)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let data: Data
+        do {
+            data = try await transport.send(request, to: nil)
+        } catch XNATError.signIn {
+            throw XNATError.passwordRejected
+        } catch XNATError.denied, XNATError.response {
+            throw XNATError.tokenIssuance
+        }
+        guard let issued = try? JSONDecoder().decode(XNATToken.self, from: data),
+              issued.isValid, issued.secret != password else { throw XNATError.tokenIssuance }
+        return issued
+    }
+
+    private func authenticate(_ token: XNATToken) async throws -> (String, String) {
+        guard token.isValid else { throw XNATError.signIn }
+        var request = basicRequest("data/JSESSION", user: token.alias, secret: token.secret)
+        request.httpMethod = "POST"
         let data = try await transport.send(request, to: nil)
         let session = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard XNATPath.valid(session), session.count >= 8 else { throw XNATError.response }
@@ -202,27 +240,44 @@ actor XNATConnection {
         return (session, account)
     }
 
-    func connect(token new: XNATToken, name: String, existing: XNATSite?, remember: Bool) async throws -> XNATSite {
+    func connect(credentials: XNATCredentials, name: String, existing: XNATSite?, remember: Bool) async throws -> XNATSite {
+        try Task.checkCancellation()
+        guard enabled else { throw XNATError.disabled }
         let version = generation
+        let new: XNATToken
+        switch credentials {
+        case .password(let username, let password):
+            new = try await issueToken(username: username, password: password)
+            try Task.checkCancellation()
+            guard version == generation, enabled else { throw XNATError.disabled }
+        case .alias(let token):
+            new = token
+        }
         let (session, account) = try await authenticate(new)
         try Task.checkCancellation()
         guard version == generation, enabled else { throw XNATError.disabled }
         if let existing, existing.base != base || existing.account != account {
-            throw Engine.engineError("That token belongs to another account. Add it as a separate XNAT server.")
+            throw Engine.engineError("That’s a different XNAT account. Add it as a separate server.")
         }
-        let site = XNATSite(id: existing?.id ?? UUID(), name: name, base: base, account: account, remembered: remember)
-        if remember || existing?.remembered == true { try vault.store(remember ? new : nil, for: site) }
+        // A single-use alias was consumed by POST /data/JSESSION.
+        let reusable = new.singleUse == true ? nil : new
+        let save = remember && reusable != nil
+        let site = XNATSite(id: existing?.id ?? UUID(), name: name, base: base, account: account, remembered: save)
+        if save || existing?.remembered == true { try vault.store(save ? reusable : nil, for: site) }
         generation += 1
         login?.cancel()
         login = nil
         savedSite = site
-        token = new
+        token = reusable
         cookie = session
         return site
     }
 
     func setRemembered(_ site: XNATSite, _ value: Bool) throws -> Bool {
-        if value && token == nil { throw XNATError.signIn }
+        if value && token == nil {
+            if cookie != nil { throw Engine.engineError("XNAT issued a single-use token. You can stay signed in for this session only.") }
+            throw XNATError.signIn
+        }
         try vault.store(value ? token : nil, for: site)
         savedSite?.remembered = value
         return token != nil

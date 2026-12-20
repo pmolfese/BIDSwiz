@@ -105,7 +105,7 @@ struct XNATBrowser: View {
                 ContentUnavailableView {
                     Label(site == nil ? "Connect to XNAT" : "Sign in to XNAT", systemImage: "server.rack")
                 } description: {
-                    Text("Use an alias and secret from your XNAT account to browse projects and download scans.")
+                    Text("Sign in with your XNAT username and password or an alias token to browse projects and download scans.")
                 } actions: {
                     Button("Open Plug-in Settings…", action: preferences).buttonStyle(.borderedProminent)
                 }
