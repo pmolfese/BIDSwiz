@@ -2,7 +2,7 @@
 // A work of the US Government (17 U.S.C. § 105). International copyrights may apply.
 import SwiftUI
 
-typealias XNATColumnLayout = TableColumnCustomization<XNATSession>
+typealias XNATColumnLayout = TableColumnCustomization<XNATBrowserRow>
 
 extension Array where Element == XNATSessionSort {
     var summary: String { map(\.summary).joined(separator: "  →  ") }
@@ -46,7 +46,7 @@ extension XNATColumn {
     }
 }
 
-extension TableColumnCustomization where RowValue == XNATSession {
+extension TableColumnCustomization where RowValue == XNATBrowserRow {
     init(saved data: Data?) {
         self = data.flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self()
     }

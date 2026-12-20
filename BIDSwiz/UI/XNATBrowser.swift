@@ -51,7 +51,9 @@ struct XNATBrowser: View {
     @State private var scannerNames = Set<String>()
     @State private var previewQuery: XNATSessionQuery?
     @State private var fetchProgress = ""
-    @State private var selected: Set<String> = []
+    @State private var selection = XNATSelection()
+    @State private var scanLists = XNATScanLists()
+    private var selected: Set<String> { selection.selected }
     @State private var search = ""
     @State private var refresh = UUID()
     @State private var loading = false
@@ -117,7 +119,7 @@ struct XNATBrowser: View {
         return XNATSessionSort.sorted(rows, by: sortKeys, selected: selected)
     }
 
-    private var chosen: [XNATSession] { sessions.filter { selected.contains($0.id) } }
+    private var chosen: [XNATSession] { selection.chosen(from: sessions) }
     private var hasCurrentSessions: Bool {
         loaded == request && catalogURL == nil && filters.query != nil && filters.query == loadedQuery
     }
@@ -181,6 +183,7 @@ struct XNATBrowser: View {
                 }
             }
         }
+        .onDisappear { scanLists.cancelPending() }
         .task(id: request) { await load() }
         .task(id: SessionRequest(source: request, query: loaded == request ? filters.query : nil,
                                  fields: requestedFields, window: filters.dateWindow(columnFilters))) {
@@ -191,6 +194,14 @@ struct XNATBrowser: View {
             do { opened = try $0.get(); refresh = UUID() }
             catch { self.error = error.localizedDescription }
         }
+    }
+
+    private var subsetSummary: String {
+        guard !selection.subsets.isEmpty else { return "" }
+        if selected.count == 1, let count = selection.subsets.values.first?.count {
+            return count == 1 ? " · 1 scan only" : " · \(count) scans only"
+        }
+        return " · \(selection.subsets.count) partial"
     }
 
     private var skippedMessage: String {
@@ -294,14 +305,15 @@ struct XNATBrowser: View {
                 }
                 sessionTable(rows)
                 HStack {
-                    Button("Select shown") { selected.formUnion(ids) }.disabled(ids.isEmpty || loading)
-                    Button("Clear") { selected.removeAll() }.disabled(selected.isEmpty)
+                    Button("Select shown") { selection.selectShown(ids) }.disabled(ids.isEmpty || loading)
+                        .help("Select all shown sessions and keep any individual scan choices")
+                    Button("Clear") { selection = XNATSelection() }.disabled(selected.isEmpty)
                     if hidden > 0 && catalogURL == nil {
-                        Button("Clear hidden") { selected.formIntersection(ids) }
+                        Button("Clear hidden") { selection.retain(ids) }
                             .help("Uncheck only sessions hidden by the current filters")
                     }
                     Spacer()
-                    Text("\(rows.count) shown · \(selected.count) selected" + (hidden > 0 ? " · \(hidden) hidden by filters" : ""))
+                    Text("\(rows.count) shown · \(selected.count) selected" + subsetSummary + (hidden > 0 ? " · \(hidden) hidden by filters" : ""))
                         .foregroundStyle(.secondary)
                 }.font(.callout)
                 HStack {
@@ -350,7 +362,8 @@ struct XNATBrowser: View {
     }
 
     private func apply(_ value: XNATSearch) {
-        selected.removeAll()
+        selection = XNATSelection()
+        scanLists.reset()
         search = ""
         scannerInput = value.scanner
         filters = value
@@ -417,7 +430,7 @@ struct XNATBrowser: View {
                 Picker("Scanner", selection: Binding(get: { filters.scanner }, set: {
                     filters.scanner = $0
                     columnFilters[.scanner] = nil
-                    selected.removeAll()
+                    selection = XNATSelection()
                 })) {
                     Text("All scanners").tag("")
                     ForEach(scanners, id: \.self) { Text($0).tag($0) }
@@ -451,55 +464,21 @@ struct XNATBrowser: View {
         }
     }
 
-    private func selection(_ row: XNATSession) -> some View {
-        Toggle("Select " + row.label, isOn: Binding(get: { selected.contains(row.id) }, set: { value in
-            if value { selected.insert(row.id) } else { selected.remove(row.id) }
-        })).labelsHidden().toggleStyle(.checkbox)
-    }
-
     private func sessionTable(_ rows: [XNATSession]) -> some View {
-        // Refresh cells in place to avoid reentrant NSTableView row moves on
-        // sort reversal. Checkboxes still track session IDs, never row indices.
-        Group {
-            if catalogURL != nil {
-                Table(of: XNATSession.self, sortOrder: headerSort) {
-                    TableColumn("Use", sortUsing: XNATSessionSort(.use)) { selection($0) }.width(48)
-                    TableColumn("MR session", sortUsing: XNATSessionSort(.label)) { Text($0.label) }
-                    TableColumn("DICOM scans", sortUsing: XNATSessionSort(.scanCount)) { row in
-                        Text(row.scans.map { String($0.count) } ?? "All")
-                            .help(row.scans?.joined(separator: ", ") ?? "All scans")
-                    }
-                } rows: {
-                    ForEach(rows.indices, id: \.self) { index in TableRow(rows[index]) }
-                }
-            } else {
-                Table(of: XNATSession.self, sortOrder: headerSort, columnCustomization: $columns) {
-                    TableColumn("Use", sortUsing: XNATSessionSort(.use)) { selection($0) }.width(48)
-                        .customizationID("use").disabledCustomizationBehavior(.all)
-                    TableColumn(XNATColumn.label.headerTitle, sortUsing: XNATSessionSort(.label)) { Text($0.label).help($0.label + " · " + $0.id) }
-                        .width(min: 96, ideal: 130)
-                        .customizationID("label").disabledCustomizationBehavior([.visibility, .reorder])
-                    column(.project)
-                    column(.scanner)
-                    column(.subject)
-                    column(.added)
-                    column(.scanned)
-                    column(.accession)
-                    acquisitionColumns
-                } rows: {
-                    ForEach(rows.indices, id: \.self) { index in TableRow(rows[index]) }
-                }
-                .overlay {
-                    XNATHeaderFilters(filters: $columnFilters, enabled: hasCurrentSessions) {
-                        headerFilter = $0
-                    }
-                }
-                .popover(item: $headerFilter, attachmentAnchor: .rect(.rect(headerFilter?.anchor ?? .zero)),
-                         arrowEdge: .bottom) { target in
-                    XNATFilterPanel(filters: $columnFilters, sessions: sessions, scope: filters, text: search,
-                                    layout: columns, shown: rows.count, column: target.column, singleColumn: true)
+        XNATSessionTable(sessions: rows, catalog: catalogURL != nil,
+                         connection: site.flatMap(settings.connection), lists: scanLists,
+                         selection: $selection, columns: $columns, sort: headerSort)
+        .overlay {
+            if catalogURL == nil {
+                XNATHeaderFilters(filters: $columnFilters, enabled: hasCurrentSessions) {
+                    headerFilter = $0
                 }
             }
+        }
+        .popover(item: $headerFilter, attachmentAnchor: .rect(.rect(headerFilter?.anchor ?? .zero)),
+                 arrowEdge: .bottom) { target in
+            XNATFilterPanel(filters: $columnFilters, sessions: sessions, scope: filters, text: search,
+                            layout: columns, shown: rows.count, column: target.column, singleColumn: true)
         }
         .overlay {
             if rows.isEmpty && !loading && error == nil {
@@ -509,26 +488,6 @@ struct XNATBrowser: View {
                     .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
             }
         }
-    }
-
-    @TableColumnBuilder<XNATSession, XNATSessionSort>
-    private var acquisitionColumns: some TableColumnContent<XNATSession, XNATSessionSort> {
-        column(.fieldStrength)
-        column(.coil)
-        column(.sessionType)
-        column(.modality)
-        column(.operatorName)
-    }
-
-    private func column(_ column: XNATColumn) -> some TableColumnContent<XNATSession, XNATSessionSort> {
-        let longTitle = [.accession, .fieldStrength, .sessionType].contains(column)
-        return TableColumn(column.headerTitle, sortUsing: XNATSessionSort(column)) { (row: XNATSession) in
-            let value = column.value(row)
-            Text(value.isEmpty ? "—" : value).lineLimit(1).help(value)
-        }
-        .width(min: longTitle ? 106 : column.isDate ? 96 : 82, ideal: longTitle ? 124 : 108)
-        .customizationID(column.rawValue)
-        .defaultVisibility(column.defaultVisibility)
     }
 
     private func submit(_ site: XNATSite, reviewID: String?) {
@@ -556,7 +515,7 @@ struct XNATBrowser: View {
                 try Task.checkCancellation()
                 catalog = parsed
                 sessions = parsed.sessions
-                selected = Set(sessions.map(\.id))
+                selection.selectShown(Set(sessions.map(\.id)))
                 loaded = requested
             } else if let site, settings.available(site), let connection = settings.connection(site) {
                 let list = try await connection.projects()
@@ -583,7 +542,7 @@ struct XNATBrowser: View {
         if updating {
             if fields.isSubset(of: loadedFields), loadedWindow?.covers(window) ?? true { return }
         } else if !showingPreview {
-            loadedQuery = nil; selected = []; sessions = []; loadedFields = []
+            loadedQuery = nil; selection = XNATSelection(); scanLists.reset(); sessions = []; loadedFields = []
             previewQuery = nil; scannerNames = []; loadedWindow = nil
             skippedSessions = 0
         }
@@ -623,14 +582,14 @@ struct XNATBrowser: View {
             loadedWindow = result.coverage
             scannerNames = Set(sessions.map(\.scanner))
             skippedSessions = result.skipped
-            if !selected.isEmpty { selected.formIntersection(sessions.map(\.id)) }
+            if !selected.isEmpty { selection.retain(Set(sessions.map(\.id))) }
             previewQuery = nil
             loadedFields = fields
             loadedQuery = query
         } catch {
             if !Task.isCancelled {
                 if showingPreview {
-                    previewQuery = nil; sessions = []; selected = []; scannerNames = []
+                    previewQuery = nil; sessions = []; selection = XNATSelection(); scanLists.reset(); scannerNames = []
                 }
                 self.error = error.localizedDescription
             }

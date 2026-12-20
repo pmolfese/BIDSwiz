@@ -61,7 +61,7 @@ struct XNATFilterPicker: View {
     }
 }
 
-extension TableColumnCustomization where RowValue == XNATSession {
+extension TableColumnCustomization where RowValue == XNATBrowserRow {
     func filterFields(_ filters: XNATColumnFilters) -> [XNATColumn] {
         [.scanned, .added, .scanner, .project, .label, .accession, .subject] + XNATColumn.configurable.filter {
             $0.field != nil && (shows($0) || filters[$0] != nil)

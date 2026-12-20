@@ -92,6 +92,58 @@ import SwiftUI
         print("Passed XNAT sign-in, account switching and blank new server checks.")
     }
 
+    @MainActor static func checkXNATScans(window: NSWindow) async throws {
+        let lists = XNATScanLists()
+        let session = XNATSession(id: "E1", label: "Example", scans: ["1", "2", "10"])
+        let other = XNATSession(id: "E2", label: "Second", scans: ["1"])
+        var selection = XNATSelection()
+        let view = XNATSessionTable(sessions: [session, other], catalog: false, connection: nil, lists: lists,
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            columns: .constant(.init()), sort: .constant([.initial(.added)]))
+        let host = NSHostingView(rootView: view)
+        window.contentView = host
+        defer { window.contentView = nil }
+        func table(_ node: NSView) -> NSTableView? {
+            (node as? NSTableView) ?? node.subviews.compactMap(table).first
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let native = table(host)!
+        func click(_ row: Int, role: NSAccessibility.Role) async throws {
+            let cell = native.view(atColumn: 0, row: row, makeIfNecessary: true)!
+            func cellControls(_ node: AnyObject, depth: Int = 0) -> [AnyObject] {
+                guard depth < 8 else { return [] }
+                return [node] + (node.accessibilityChildren?() ?? []).flatMap { cellControls($0 as AnyObject, depth: depth + 1) }
+            }
+            let controls = cellControls(cell)
+            guard let control = controls.first(where: { $0.accessibilityRole?() == role }) else {
+                fatalError("Missing \(role) on row \(row): \(controls.map(label))")
+            }
+            _ = control.accessibilityPerformPress?()
+            try await Task.sleep(for: .milliseconds(220))
+        }
+        precondition(native.numberOfRows == 2 && lists.loaded.isEmpty)
+        try await click(0, role: .button)
+        precondition(native.numberOfRows == 5)
+        try await click(2, role: .checkBox)
+        precondition(selection.chosen(from: [session]).first?.scans == ["2"])
+        let chosen = selection.chosen(from: [session])[0]
+        try await click(0, role: .button)
+        precondition(native.numberOfRows == 2 && selection.subsets["E1"] == ["2"])
+        try await click(0, role: .button)
+        precondition(lists.rows([other, session]).map(\.id) == ["E2", "E1", "E1/1", "E1/2", "E1/10"])
+        try await click(0, role: .checkBox)
+        precondition(selection.chosen(from: [session]).first?.scans == session.scans)
+        let site = XNATSite(id: UUID(), name: "Lab", base: URL(string: "https://example.invalid")!, account: "demo", remembered: false)
+        let connection = XNATConnection(base: site.base)
+        let batch = BatchQueue()
+        let study = XNATStudy(site: site, session: chosen, connection: connection)
+        batch.addStudies([study, study, XNATStudy(site: site, session: session, connection: connection)])
+        precondition(batch.rows.count == 2 && batch.rows[0].title.hasSuffix("Scan 2"))
+        lists.reset()
+        precondition(lists.loaded.isEmpty && lists.expanded.isEmpty)
+        print("Passed nested XNAT scan selection, disclosure and batch checks.")
+    }
+
     @MainActor static func checkXNATHeaderFilters(window: NSWindow) async throws {
         var opened: XNATHeaderFilter?
         var updated: XNATColumnFilters?
@@ -642,6 +694,7 @@ import SwiftUI
             }
             try! await checkXNATHeaderFilters(window: window)
             try! await checkCollapsedEchoPreviews(window: window)
+            try! await checkXNATScans(window: window)
             try! await checkXNATSignIn(window: window)
             await checkAssociationViewer(window: window)
             let naming = AppStore()

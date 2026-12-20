@@ -132,7 +132,7 @@ struct XNATTests {
                                  ["ID": "E5", "scanner": "MR 3T & 1", "xsiType": "xnat:petSessionData"]], total: 6)
             case "/xnat/data/experiments/E1/scans":
                 if mixedIDs { return try json([["id": 1], ["ID": "Private/scan"]]) }
-                return try json([["ID": 1], ["ID": "2"]])
+                return try json([["ID": "2", "type": "BOLD"], ["id": 1, "series_description": "T1 MPRAGE", "type": "T1", "quality": "usable"]])
             case "/xnat/data/experiments/E2/scans/1/resources/DICOM/files":
                 #expect(url.query == "format=json")
                 let names = (0..<1201).map { ["Name": "\($0).dcm"] }
@@ -568,6 +568,62 @@ struct XNATTests {
         try await relaunched.disconnect(site, removeSecret: true)
         #expect(vault.items.isEmpty)
         await #expect(throws: XNATError.signIn) { try await relaunched.projects() }
+    }
+
+    @Test("Inspecting a scan list is metadata only and partial imports request just the selected scan")
+    func scanSelections() async throws {
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let session = XNATSession(id: "E1", label: "MR")
+        let other = XNATSession(id: "E2", label: "Other")
+        let scans = try await client.scans(in: session.id)
+        #expect(scans.map(\.id) == ["1", "2"])
+        #expect(scans[0].label == "1 · T1 MPRAGE")
+        #expect(scans[0].summary.contains("usable"))
+        #expect(scans[1].label == "2 · BOLD")
+        #expect(await http.requests.count == 3)
+        #expect(await http.requests.last?.url?.query == "format=json")
+
+        var selection = XNATSelection()
+        selection.setSession("E1", included: true)
+        selection.setScan("1", in: "E1", available: scans, included: false)
+        selection.selectShown(["E1", "E2"])
+        #expect(selection.selected == ["E1", "E2"])
+        #expect(selection.contains("2", in: "E1"))
+        #expect(!selection.contains("1", in: "E1"))
+        let chosen = selection.chosen(from: [other, session])
+        #expect(chosen[0].scans == nil && chosen[1].scans == ["2"])
+        let study = XNATStudy(site: site, session: chosen[1], connection: client)
+        #expect(study.sourceID != XNATStudy(site: site, session: session, connection: client).sourceID)
+        #expect(study.title.hasSuffix("Scan 2"))
+        selection.retain(["E2"])
+        #expect(selection.subsets.isEmpty && selection.selected == ["E2"])
+        let root = try ArchiveFixture()
+        try await study.download(into: root.root.appendingPathComponent("input"), progress: NativeProgress { _ in })
+        let downloads = await http.requests.dropFirst(3).compactMap(\.url)
+        #expect(downloads.map(\.query) == ["format=json", "format=zip"])
+        #expect(downloads.allSatisfy { $0.path.hasSuffix("/E1/scans/2/resources/DICOM/files") })
+    }
+
+    @Test("Individual scan choices move between empty, partial and whole without widening a catalog")
+    func scanCheckboxes() {
+        let available = [XNATScan(id: "2"), XNATScan(id: "10")]
+        let catalog = XNATSession(id: "A", label: "Example", scans: ["2", "10"])
+        var selection = XNATSelection()
+        selection.setScan("1", in: "A", available: available, included: true)
+        #expect(selection.selected.isEmpty)
+        selection.setScan("10", in: "A", available: available, included: true)
+        #expect(selection.chosen(from: [catalog]).first?.scans == ["10"])
+        selection.setScan("2", in: "A", available: available, included: true)
+        #expect(selection.subsets.isEmpty)
+        #expect(selection.chosen(from: [catalog]).first?.scans == ["2", "10"])
+        selection.setScan("10", in: "A", available: available, included: false)
+        selection.setScan("2", in: "A", available: available, included: false)
+        #expect(selection.selected.isEmpty && selection.subsets.isEmpty)
+        selection.setScan("10", in: "A", available: available, included: true)
+        selection.setSession("A", included: false)
+        #expect(selection.selected.isEmpty && selection.subsets.isEmpty)
     }
 
     @Test("Downloads one ZIP per scan, verifies before import and removes partial sessions")

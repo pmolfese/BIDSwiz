@@ -46,7 +46,7 @@ struct XNATSession: Identifiable, Hashable {
     var project = ""
     var scanner = ""
     var details: [XNATSessionField: String] = [:]
-    // nil requests the complete session. A catalog pins an explicit subset.
+    // nil requests the complete session. A catalog or browser selection pins an explicit subset.
     var scans: [String]?
 
     func matches(_ text: String, since: String, byScanDate: Bool, scanner filter: String = "") -> Bool {
@@ -223,8 +223,15 @@ struct XNATStudy: RemoteStudy {
     let session: XNATSession
     let connection: XNATConnection
     var keepZIPsIn: URL? = nil
-    var sourceID: String { "xnat:" + site.id.uuidString + ":" + session.id }
-    var title: String { [site.name, session.project, session.label].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var sourceID: String {
+        let subset = session.scans.map { ":" + $0.sorted().joined(separator: ",") } ?? ""
+        return "xnat:" + site.id.uuidString + ":" + session.id + subset
+    }
+    var title: String {
+        let name = [site.name, session.project, session.label].filter { !$0.isEmpty }.joined(separator: " · ")
+        guard let scans = session.scans else { return name }
+        return name + (scans.count == 1 ? " · Scan " : " · Scans ") + scans.joined(separator: ", ")
+    }
 
     func download(into directory: URL, progress: NativeProgress) async throws {
         let fm = FileManager.default
@@ -234,13 +241,7 @@ struct XNATStudy: RemoteStudy {
         if let selected = session.scans {
             scans = try selected.map(XNATPath.check)
         } else {
-            var ids = XNATIdentifiers(.scans)
-            scans = try await connection.rows(.scans(session: id)).compactMap { ids.read($0) }
-            await connection.diagnostics?.record(ids)
-            // Never silently download a partial session.
-            guard ids.skipped == 0 else {
-                throw Engine.engineError("XNAT returned missing or unsupported scan IDs. Download stopped. Check the XNAT log in Plug-in Settings.")
-            }
+            scans = try await connection.scans(in: id).map(\.id)
         }
         guard !scans.isEmpty, Set(scans).count == scans.count, !scans.contains(where: { $0.uppercased() == "ALL" }) else {
             throw Engine.engineError("The XNAT session has no scans or repeated scan identifiers.")

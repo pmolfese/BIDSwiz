@@ -28,6 +28,7 @@
   <a class="sub" href="#sorting">Sort by several fields</a>
   <a class="sub" href="#searches">Saved searches</a>
   <a class="sub" href="#fields">Session fields</a>
+  <a class="sub" href="#scans">Choose scans</a>
   <a class="sub" href="#downloads">Download options</a>
   <a href="#review">03 &nbsp; Review series</a>
   <a href="#pairing">04 &nbsp; Check pairings</a>
@@ -190,14 +191,22 @@
       <p>Open a known project with <b>All dates</b>. Find a familiar session and read its <b>Scanner</b> value. Search for that identifier under <b>All projects</b> and confirm the same accession appears. Try a known session from a second project on that scanner. No image download is needed.</p>
       <p>If the column is blank or identical for several machines, ask your site which identifiers it stores at session level. A DICOM station name or device serial number can differ from XNAT’s scanner field. A wildcard search is unavailable.</p>
     </details>
+    <h3 id="scans">Choose individual scans</h3>
+    <p>Click the chevron beside a session in <b>Import → XNAT</b> or <b>Add from XNAT…</b> in Batch. BIDSwiz requests the scan list when you first expand that session. Hover over a scan for the description, type and quality when available.</p>
+    <p>Check the session to include every scan, or check just the individual rows you need. For example, select a resting-state run and its reverse blip together. A dash in the session checkbox and <b>2/5</b> beside its name mean you selected two of the five scans.</p>
+    <figure>
+      <a href="images/xnat-scans.png"><img loading="lazy" width="2520" height="1072" src="images/xnat-scans.png" alt="Expanded Cedar Rest session with scan 3, the reverse blip, and scan 4, the resting-state run, selected out of five scans"></a>
+      <figcaption>Only scans 3 and 4 will download. Leave the localizer and anatomical scans unchecked to skip those ZIPs.</figcaption>
+    </figure>
+    <p>Collapse the session to keep browsing. Sorting and filtering preserve the scan choices. Both Review and Batch download only the selected scans. Include the echoes and correction scans you need. Saved searches leave scan selections out.</p>
     <h3 id="downloads">Bring sessions into Review</h3>
-    <p>Check the selection count. Filtering keeps hidden sessions checked and includes them in the download. Click <b>Clear hidden</b> to uncheck just those sessions. Use <b>Select shown</b> to check all visible sessions. Changing the project or scanner scope, refreshing or opening a saved search clears selections.</p>
+    <p>Check the selection count. Filtering keeps hidden sessions checked and includes them in the download. Click <b>Clear hidden</b> to uncheck just those sessions. <b>Select shown</b> adds visible sessions and preserves individual scan choices. Changing the project or scanner scope, refreshing or opening a saved search clears selections.</p>
     <p>For one session choose <b>Download &amp; review</b>. For several choose <b>Review one first…</b> to queue the rest after the example opens. BIDSwiz downloads each scan’s DICOM resource as a ZIP and checks the extracted files locally.</p>
     <p>Watch the scan number and bytes received. The progress bar shows the percentage of the current ZIP when XNAT reports its size. After the download, BIDSwiz verifies the files and converts the DICOMs for Review.</p>
     <h3>Keep original DICOMs</h3>
     <p>By default, BIDSwiz removes temporary ZIPs and extracted DICOMs after conversion. To save one ZIP per scan, check <b>Settings → Plug-ins → Keep DICOM ZIPs after conversion</b> before downloading or adding studies to Batch. Use <b>Open</b> to see <code>~/Downloads/BIDSwiz</code> or <b>Choose…</b> to select another folder.</p>
     <p>BIDSwiz creates a separate folder for each verified download. Saved ZIPs can contain identifying information and stay on disk until you remove them. Choose a location approved for your data.</p>
-    <details><summary>Using a .xcat catalog instead</summary><p>Choose <b>Open .xcat…</b> for a scan-level DICOM catalog. Choose the matching server and confirm relative links. Check the session IDs and selected scan counts before continuing. The catalog supplies the selection, so saved searches and dates don’t apply here.</p></details>
+    <details><summary>Using a .xcat catalog instead</summary><p>Choose <b>Open .xcat…</b> for a scan-level DICOM catalog. Choose the matching server and confirm relative links. Check the session IDs and selected scan counts before continuing. Expand a session to uncheck individual scans. Only scan IDs listed in the catalog are available. Saved searches and dates don’t apply here.</p></details>
   </section>
   <section id="review">
     <div class="eyebrow">03 &nbsp; / &nbsp; Review</div>
