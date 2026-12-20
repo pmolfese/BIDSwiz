@@ -2,6 +2,23 @@
 
 Return to the [BIDSwiz overview and quick start](../README.md).
 
+## XNAT import
+
+The development build includes a read-only XNAT data source. It needs access to the server's classic REST endpoints and the authenticated username endpoint at `/xapi/users/username`. The XNAT Desktop Client is optional. You still need a local dcm2niix executable.
+
+1. Open **BIDSwiz → Settings → Plug-ins → Add server…**. Enter a display name and the full HTTPS address including the site path, such as `https://imaging.example.org/xnat`. Use the final server URL. BIDSwiz declines HTTP redirects and uses the system's certificate checks.
+2. In your XNAT web account, use **Manage Alias Tokens** to [create an alias and secret](https://wiki.xnat.org/documentation/generating-an-alias-token-for-scripted-authenticat). Use that pair in BIDSwiz. If your site disables aliases, ask its administrator about supported API access. Browser SSO and direct password login are outside this version.
+3. Optionally check **Keep me signed in on this Mac** to store the pair in the local Keychain. Server name, address and account name are saved as app preferences. Without the checkbox the token stays in memory only. BIDSwiz reuses the session and can authenticate again while a reusable token remains valid. [Site settings](https://wiki.xnat.org/documentation/admin-ui-security-settings) control expiration. Choose **Update sign-in…** for a fresh token from the same account. **Sign out** clears the local token and attempts to end that session. Revoke the alias on the XNAT website when appropriate.
+4. Switch **Import → Local files** to **XNAT**, pick the server and project, and select MR sessions. The default filter covers the last 30 days by date added. Switch to **Scan date** or **All dates** to find older or undated records. Check the selection count when filtering. Hidden selections remain included. Changing projects or refreshing starts a new selection.
+5. Use **Download & review** for one session. With several selected, **Review one first…** lets you pick an example. Once the example imports successfully, the others appear in Batch. Return to Review to finish the example and save a protocol, then choose it in Batch. **Add to Batch…** queues the entire selection without starting a transfer. You can also use **Add from XNAT…** in Batch.
+6. Confirm participant and optional session labels, the saved protocol and destination before running Batch. Each remote row downloads on its turn and must contain one MR study. Use your approved study key for identity mapping. XNAT labels are for browsing. The app does not copy them into participant or session fields.
+
+**XML catalogs.** Drop a single `.xcat` file into Import or the Batch drop area, or choose **Open .xcat…**. Use a UTF-8 XNAT download catalog up to 8 MiB with scan-level entries such as `/archive/experiments/XNAT_E00014/scans/2/resources/DICOM/files`. Absolute HTTPS links must match the selected server, including the site path. Explicitly confirm the server for relative entries. Check the session and scan counts before continuing. BIDSwiz uses identifiers from the catalog to construct its own requests. It ignores non-DICOM scan resources, ignores destination paths and query parameters, and rejects mixed servers, XML entities, individual-file catalogs and ambiguous numeric resource labels. It does not register as a handler for desktop launch links.
+
+**Transfers.** BIDSwiz fetches one ZIP per scan's DICOM resource, extracts it under the private import cache, and checks filenames, counts and available sizes against the server listing. A missing or inconsistent scan stops that study. No snapshots, assessments or separate physiology resources are requested. Attach recordings in Review if needed. File checks establish transfer consistency only. Review acquisition completeness and identifying information separately.
+
+The app retries a transient ZIP download once. **Cancel import** or **Stop batch** cancels active work. A failed or cancelled session loses its temporary files. Start that session again to retry. If Batch pauses for sign-in, update the account in Settings and click **Run batch** again. Completed rows are skipped. The queue lives in memory for this launch. Raw source files are temporary, and converted previews follow the usual import cache lifecycle.
+
 ## Interactive review
 
 1. Use the protocol menu → **Import configuration…** to load a BIDSwiz or dcm2bids JSON (including JSON stored in a .txt file), or start with an empty protocol.

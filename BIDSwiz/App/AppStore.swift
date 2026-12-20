@@ -76,6 +76,11 @@ final class ImportCache {
     var selectedSeriesID: String? { selectedSeriesIDs.count == 1 ? selectedSeriesIDs.first : nil }
     @Published var reviewNavigation: ReviewNavigation?
     @Published var page = "Import"
+    @Published var sourceID = SourcePlugin.localID
+    @Published var catalogURL: URL?
+    private var download: Task<EngineResponse, Error>?
+    var canCancelDownload: Bool { download != nil }
+    func cancelDownload() { download?.cancel() }
     @Published private(set) var physiologyRequested = false
 
     func revealPhysiology() {
@@ -174,7 +179,8 @@ final class ImportCache {
         }
     }
 
-    func perform(_ command: String, title: String, extra: [String: Any] = [:], completion: @escaping (EngineResponse) -> Void) {
+    func perform(_ command: String, title: String, extra: [String: Any] = [:],
+                 remote: (any RemoteStudy)? = nil, completion: @escaping (EngineResponse) -> Void) {
         let jobs = AppJobs.shared
         guard !busy, !jobs.quitting else { return }
         do {
@@ -184,21 +190,31 @@ final class ImportCache {
             let data = try Engine.request(command, values: payload)
             let jobID = UUID(); activeJobID = jobID
             busy = true; activity = title; progress = nil
+            let staging = remote == nil ? nil : (extra["paths"] as? [String])?.first.map { URL(fileURLWithPath: $0) }
             let work = Task.detached(priority: .userInitiated) {
-                try Engine.run(data) { update in
+                let report: (JobProgress) -> Void = { update in
                     Task { @MainActor in if self.activeJobID == jobID { self.progress = update } }
                 }
+                defer { if let staging { try? FileManager.default.removeItem(at: staging) } }
+                if let remote, let staging {
+                    try await remote.download(into: staging, progress: NativeProgress(report))
+                    try Task.checkCancellation()
+                }
+                return try Engine.run(data, onProgress: report)
             }
+            if remote != nil { download = work }
             jobs.register(jobID) { if command == "index" { work.cancel() } }
             Task {
                 defer { jobs.finished(jobID) }
                 do {
                     let response = try await work.value
+                    download = nil
                     activeJobID = nil; busy = false; progress = nil
                     completion(response)
                 } catch {
+                    download = nil
                     activeJobID = nil; busy = false; progress = nil
-                    if !jobs.quitting { self.error = error.localizedDescription }
+                    if !jobs.quitting && !work.isCancelled { self.error = error.localizedDescription }
                 }
             }
         } catch { self.error = error.localizedDescription }
@@ -221,7 +237,7 @@ final class ImportCache {
     }
     func chooseInputs() {
         let panel = NSOpenPanel()
-        panel.title = "Import DICOM folders or archives"
+        panel.title = "Import DICOM folders, archives or an XNAT catalog"
         panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = true
         present(panel) { response in if response == .OK { self.importURLs(panel.urls) } }
     }
@@ -247,12 +263,32 @@ final class ImportCache {
 
     func importURLs(_ urls: [URL]) {
         guard !urls.isEmpty, !busy else { return }
+        if let (source, url) = SourcePlugin.catalog(in: urls) {
+            guard urls.count == 1 else { error = "Open one catalog at a time, separately from local scans."; return }
+            catalogURL = url
+            sourceID = source.id
+            page = "Import"
+            return
+        }
         if urls.allSatisfy({ NativePhysiology.isWaveform($0) || NativePhysiology.isTable($0) ||
             $0.lastPathComponent.hasSuffix("_physio.json") || $0.lastPathComponent.lowercased() == "supplementary" ||
             ["edf", "asc", "1d", "tsv"].contains($0.pathExtension.lowercased()) }) {
             attachRecordings(urls)
             return
         }
+        if sourceID != SourcePlugin.localID && page == "Import" {
+            let alert = NSAlert()
+            alert.messageText = "Switch to Local files?"
+            alert.informativeText = "Import the dropped scans instead of downloading from the server."
+            alert.addButton(withTitle: "Use local files"); alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        startImport(urls, remote: nil)
+    }
+
+    func startImport(_ urls: [URL], remote: (any RemoteStudy)?, onSuccess: (() -> Void)? = nil) {
+        guard !busy else { return }
+        if remote != nil && converterUnavailable { error = "Choose dcm2niix in Settings before downloading."; return }
         if !workspace.series.isEmpty {
             let alert = NSAlert()
             alert.messageText = "Replace the current import?"
@@ -263,10 +299,13 @@ final class ImportCache {
         let cache: ImportCache
         do { cache = try ImportCache(session: AppJobs.shared.cache) }
         catch { self.error = error.localizedDescription; return }
-        perform("index", title: "Importing DICOM scans…", extra: ["paths": urls.map(\.path), "cacheDirectory": cache.directory.path,
+        if remote == nil { sourceID = SourcePlugin.localID }
+        let paths = remote == nil ? urls.map(\.path) : [cache.directory.appendingPathComponent("source").path]
+        perform("index", title: "Importing DICOM scans…", extra: ["paths": paths, "cacheDirectory": cache.directory.path,
                 "dcm2niixPath": converterLocation.path,
-                "outputDirectory": workspace.outputDirectory]) { response in
+                "outputDirectory": workspace.outputDirectory], remote: remote) { response in
             if var workspace = response.workspace {
+                if remote != nil { workspace.inputPaths = [] }
                 workspace.gePhysioOffset = self.workspace.gePhysioOffset
                 workspace.bidsVersion = self.workspace.bidsVersion
                 self.associationUndoManager?.removeAllActions(withTarget: self)
@@ -276,6 +315,7 @@ final class ImportCache {
                 self.selectedSeriesIDs = Set(workspace.series.prefix(1).map(\.id))
                 self.conversionReport = nil
                 self.page = workspace.series.isEmpty ? "Import" : "Review series"
+                if !workspace.series.isEmpty { onSuccess?() }
                 self.refresh()
             }
         }

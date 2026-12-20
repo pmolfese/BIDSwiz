@@ -10,6 +10,40 @@ import AppKit
 import SwiftUI
 
 @main struct ReviewNavigationTests {
+    private final class SampleSource: RemoteStudy {
+        let sourceID = "example:1"
+        let title = "Example study"
+        var staged: URL?
+        func download(into directory: URL, progress: NativeProgress) async throws {
+            staged = directory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for slice in 0..<8 {
+                try ImageFixture.dicom(slice: slice).write(to: directory.appendingPathComponent("\(slice).dcm"))
+            }
+        }
+    }
+
+    @MainActor static func checkSources() async throws {
+        let store = AppStore()
+        precondition(store.sourceID == SourcePlugin.localID)
+        let catalog = URL(fileURLWithPath: "/sample.XCAT")
+        store.importURLs([catalog])
+        precondition(store.sourceID == "xnat" && store.catalogURL == catalog && !store.busy)
+        store.catalogURL = nil
+        let source = SampleSource()
+        let batch = BatchQueue()
+        batch.addStudies([source, source])
+        precondition(batch.rows.count == 1 && batch.rows[0].title == source.title && source.staged == nil)
+        guard !store.converterUnavailable else { return }
+        store.startImport([], remote: source)
+        for _ in 0..<500 where store.busy { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(!store.busy && store.error == nil && store.page == "Review series", store.error ?? "Import failed")
+        precondition(store.workspace.series.count == 1 && store.workspace.inputPaths == [])
+        precondition(!FileManager.default.fileExists(atPath: source.staged!.path))
+        let image = try store.workspace.series[0].cachedImageURL()
+        precondition(FileManager.default.fileExists(atPath: image.path))
+    }
+
     @MainActor static func checkRecentProtocols() async throws {
         let id = UUID().uuidString
         let defaults = UserDefaults(suiteName: id)!
@@ -324,6 +358,7 @@ import SwiftUI
             return nil
         }
         Task { @MainActor in
+            try! await checkSources()
             try! await checkRecentProtocols()
             await settle()
             @MainActor func navigate(_ digit: String, _ page: String) async {

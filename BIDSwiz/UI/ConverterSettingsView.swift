@@ -9,13 +9,14 @@ import SwiftUI
 import AppKit
 
 enum SettingsTab: String {
-    case general, protocols
+    case general, protocols, plugins
     static let preferenceKey = "settingsTab"
 }
 
 struct AppSettingsView: View {
     @AppStorage(SettingsTab.preferenceKey) private var tab = SettingsTab.general
     @ObservedObject private var recentProtocols = RecentProtocols.shared
+    @State private var pluginID = SourcePlugin.bundled[0].id
 
     var body: some View {
         TabView(selection: $tab) {
@@ -43,6 +44,16 @@ struct AppSettingsView: View {
             .padding(20).frame(width: 560, height: 350)
             .task { await recentProtocols.pruneMissing() }
             .tabItem { Label("Saved Protocols", systemImage: "list.bullet") }.tag(SettingsTab.protocols)
+            VStack(alignment: .leading) {
+                if SourcePlugin.bundled.count > 1 {
+                    Picker("Data source", selection: $pluginID) {
+                        ForEach(SourcePlugin.bundled) { source in Text(source.name).tag(source.id) }
+                    }
+                }
+                SourcePlugin.bundled.first(where: { $0.id == pluginID })?.settings()
+            }
+            .padding(20).frame(width: 560, height: 440)
+            .tabItem { Label("Plug-ins", systemImage: "puzzlepiece.extension") }.tag(SettingsTab.plugins)
         }
     }
 }
