@@ -98,10 +98,14 @@ import Combine
                                 if self.running && self.rows.indices.contains(i) && self.rows[i].result == "Processing…" { self.progress = update }
                             } }
                             let input: URL
+                            var staging: RemoteStaging?
+                            defer { staging?.remove() }
                             switch row.source {
                             case .local(let url): input = url
                             case .remote(let study):
-                                input = cache.directory.appendingPathComponent("source")
+                                let source = RemoteStaging(cache: cache.directory)
+                                staging = source
+                                input = source.input
                                 try await study.download(into: input, progress: progress)
                                 try Task.checkCancellation()
                             }

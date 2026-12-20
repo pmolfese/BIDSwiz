@@ -104,11 +104,17 @@ struct XNATKeychain: XNATVault {
     }
 }
 
-enum XNATError: LocalizedError {
+enum XNATError: String, LocalizedError {
     case signIn, denied, response, unavailable, changed, disabled
-    case passwordRejected, tokenIssuance
+    case passwordRejected, tokenIssuance, blocked
+    case repeatedPage, tooManyRows, incompleteListing, unsupportedDateFilter
     var errorDescription: String? {
         switch self {
+        case .unsupportedDateFilter: return "XNAT could not limit the listing by date."
+        case .repeatedPage: return "XNAT repeated a results page. Check the listing in the XNAT log."
+        case .tooManyRows: return "The XNAT listing exceeds BIDSwiz’s record limit."
+        case .incompleteListing: return "XNAT ended a listing before returning all the expected records."
+        case .blocked: return "BIDSwiz blocked a request outside the XNAT read-only policy. No request was sent."
         case .signIn: return "Sign in again in Settings → Plug-ins → XNAT, then retry."
         case .passwordRejected: return "Check your XNAT username and password. If your site requires browser sign-in, choose Alias token."
         case .tokenIssuance: return "XNAT couldn’t issue an alias token. Check the server URL or choose Alias token to enter one from your XNAT account."
@@ -121,65 +127,10 @@ enum XNATError: LocalizedError {
     }
 }
 
-protocol XNATTransport {
-    func send(_ request: URLRequest, to file: URL?) async throws -> Data
-}
-
-// Never forward a session or an Authorization header to a redirected URL.
-private final class XNATDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
-final class XNATHTTP: XNATTransport {
-    private let session: URLSession
-    init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieStorage = nil
-        config.urlCache = nil
-        config.urlCredentialStorage = nil
-        session = URLSession(configuration: config, delegate: XNATDelegate(), delegateQueue: nil)
-    }
-    deinit { session.invalidateAndCancel() }
-
-    private func validate(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse else { throw XNATError.response }
-        switch http.statusCode {
-        case 200:
-            if http.mimeType == "text/html" { throw XNATError.signIn }
-        case 401: throw XNATError.signIn
-        case 403: throw XNATError.denied
-        case 500...599: throw XNATError.unavailable
-        default: throw XNATError.response
-        }
-    }
-
-    func send(_ request: URLRequest, to file: URL?) async throws -> Data {
-        do {
-            if let file {
-                let (temporary, response) = try await session.download(for: request)
-                defer { try? FileManager.default.removeItem(at: temporary) }
-                try validate(response)
-                try Task.checkCancellation()
-                try FileManager.default.moveItem(at: temporary, to: file)
-                return Data()
-            }
-            let (data, response) = try await session.data(for: request)
-            try validate(response)
-            return data
-        } catch is URLError {
-            try Task.checkCancellation()
-            throw XNATError.unavailable
-        }
-    }
-}
-
 actor XNATConnection {
     let base: URL
-    private let transport: any XNATTransport
+    let diagnostics: XNATDiagnostics?
+    private let network: XNATReadOnlyPolicy
     private let vault: any XNATVault
     private var token: XNATToken?
     private var cookie: String?
@@ -188,11 +139,12 @@ actor XNATConnection {
     private var generation = 0
     private var enabled = true
 
-    init(base: URL, saved: XNATSite? = nil, transport: any XNATTransport = XNATHTTP(),
-         vault: any XNATVault = XNATKeychain()) {
+    init(base: URL, saved: XNATSite? = nil, transport: (any XNATTransport)? = nil,
+         vault: any XNATVault = XNATKeychain(), diagnostics: XNATDiagnostics? = nil) {
         self.base = base
+        self.diagnostics = diagnostics ?? (transport == nil ? .shared : nil)
         self.savedSite = saved
-        self.transport = transport
+        self.network = XNATReadOnlyPolicy(base: base, transport: transport)
         self.vault = vault
     }
 
@@ -211,7 +163,7 @@ actor XNATConnection {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data: Data
         do {
-            data = try await transport.send(request, to: nil)
+            data = try await network.send(request, for: .issueToken)
         } catch XNATError.signIn {
             throw XNATError.passwordRejected
         } catch XNATError.denied, XNATError.response {
@@ -226,13 +178,13 @@ actor XNATConnection {
         guard token.isValid else { throw XNATError.signIn }
         var request = basicRequest("data/JSESSION", user: token.alias, secret: token.secret)
         request.httpMethod = "POST"
-        let data = try await transport.send(request, to: nil)
+        let data = try await network.send(request, for: .startSession)
         let session = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard XNATPath.valid(session), session.count >= 8 else { throw XNATError.response }
         try Task.checkCancellation()
         var who = URLRequest(url: base.appendingPathComponent("xapi/users/username"))
         who.setValue("JSESSIONID=" + session, forHTTPHeaderField: "Cookie")
-        let identity = try await transport.send(who, to: nil)
+        let identity = try await network.send(who, for: .verifyAccount)
         let account = String(decoding: identity, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
         guard !account.isEmpty, account.count <= 256, !account.contains("<"), !account.contains("\n"),
@@ -297,7 +249,7 @@ actor XNATConnection {
             var request = URLRequest(url: base.appendingPathComponent("data/JSESSION"), timeoutInterval: 8)
             request.httpMethod = "DELETE"
             request.setValue("JSESSIONID=" + old, forHTTPHeaderField: "Cookie")
-            _ = try? await transport.send(request, to: nil)
+            _ = try? await network.send(request, for: .endSession)
         }
     }
 
@@ -317,15 +269,16 @@ actor XNATConnection {
         return value
     }
 
-    func get(_ path: String, query: [URLQueryItem], to file: URL? = nil) async throws -> Data {
+    func read(_ operation: XNATRead, progress: XNATDownloadProgress? = nil) async throws -> Data {
+        let url = try operation.url(at: base)
         let version = generation
         for attempt in 0...1 {
             try Task.checkCancellation()
             let session = try await currentCookie()
-            var request = URLRequest(url: base.appendingPathComponent("data/" + path).appending(queryItems: query))
+            var request = URLRequest(url: url)
             request.setValue("JSESSIONID=" + session, forHTTPHeaderField: "Cookie")
             do {
-                let data = try await transport.send(request, to: file)
+                let data = try await network.send(request, for: .read(operation), progress: progress)
                 try Task.checkCancellation()
                 guard generation == version else { throw XNATError.signIn }
                 return data

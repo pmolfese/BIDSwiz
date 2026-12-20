@@ -3,20 +3,32 @@
 import SwiftUI
 
 struct XNATPreferences: View {
-    @ObservedObject private var settings = XNATSettings.shared
-    @State private var editing: XNATSite?
-    @State private var showingEditor = false
+    private struct SignInRequest: Identifiable {
+        let id = UUID()
+        let site: XNATSite?
+    }
+
+    @ObservedObject var settings = XNATSettings.shared
+    @State private var signInRequest: SignInRequest?
     @State private var error: String?
     @State private var removing: XNATSite?
+    @AppStorage(XNATDownloads.keepKey) private var keepZIPs = false
+    @AppStorage(XNATDownloads.folderKey) private var downloadFolder = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("XNAT", systemImage: "server.rack").font(.title2.bold())
+                Label("Read-only access", systemImage: "checkmark.shield.fill")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.primary, .teal)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(.teal.opacity(0.12), in: Capsule())
+                    .help("Always enforced by BIDSwiz for study data. Your XNAT account permissions stay the same.")
                 Spacer()
-                Button("Add server…") { editing = nil; showingEditor = true }
+                Button("Add server…") { signInRequest = SignInRequest(site: nil) }
             }
-            Text("Browse MR sessions and import DICOM scans from XNAT. Connections are shared across windows on this Mac.")
+            Text("Browse sessions and download DICOM scans. BIDSwiz blocks uploads, edits and deletions of XNAT study data.")
                 .foregroundStyle(.secondary)
             List(settings.sites) { site in
                 VStack(alignment: .leading, spacing: 5) {
@@ -38,7 +50,7 @@ struct XNATPreferences: View {
                     }
                     HStack {
                         Button(settings.available(site) ? "Update sign-in…" : "Sign in…") {
-                            editing = site; showingEditor = true
+                            signInRequest = SignInRequest(site: site)
                         }
                         if settings.available(site) { Button("Sign out") { disconnect(site, remove: false) } }
                         Spacer()
@@ -49,13 +61,53 @@ struct XNATPreferences: View {
             .overlay {
                 if settings.sites.isEmpty { ContentUnavailableView("No XNAT servers", systemImage: "server.rack") }
             }
-            Text("Sign out to clear this connection’s saved token. Revoke tokens in your XNAT account.")
-                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Keep DICOM ZIPs after conversion", isOn: $keepZIPs)
+                Text("One ZIP per scan. DICOMs can contain identifying information.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    let folder = XNATDownloads.directory(downloadFolder)
+                    Text("Save to")
+                    Text(verbatim: (folder.path as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1).truncationMode(.middle).help(folder.path)
+                    Spacer()
+                    Button("Open") {
+                        error = nil
+                        do {
+                            try XNATDownloads.prepare(folder)
+                            NSWorkspace.shared.open(folder)
+                        } catch { self.error = error.localizedDescription }
+                    }
+                    Button("Choose…") {
+                        let panel = NSOpenPanel()
+                        panel.canChooseFiles = false
+                        panel.canChooseDirectories = true
+                        panel.canCreateDirectories = true
+                        panel.directoryURL = folder
+                        if panel.runModal() == .OK, let url = panel.url {
+                            downloadFolder = url.path
+                            error = nil
+                        }
+                    }
+                    Button("Reset") { downloadFolder = ""; error = nil }
+                        .disabled(downloadFolder.isEmpty).help("Use ~/Downloads/BIDSwiz")
+                }.controlSize(.small)
+            }
+            Divider()
+            HStack {
+                Text("Connections are shared across windows. Sign out to clear the local token. Revoke tokens in your XNAT account.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                XNATLogButton().controlSize(.small)
+            }
             if let error { Text(error).foregroundStyle(.red) }
         }
         .disabled(settings.changing)
-        .sheet(isPresented: $showingEditor) { XNATSignIn(site: editing) }
-        .confirmationDialog("Remove this server and its saved token?", isPresented: Binding(
+        .sheet(item: $signInRequest) { request in
+            XNATSignIn(site: request.site, settings: settings)
+        }
+        .confirmationDialog("Remove this server, its saved searches and its saved token?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing
         ) { site in Button("Remove server", role: .destructive) { disconnect(site, remove: true) } }
     }
@@ -74,17 +126,27 @@ private struct XNATSignIn: View {
 
     let site: XNATSite?
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var settings = XNATSettings.shared
-    @State private var name = ""
-    @State private var address = ""
+    @ObservedObject private var settings: XNATSettings
+    @State private var name: String
+    @State private var address: String
     @State private var method = Method.password
-    @State private var username = ""
+    @State private var username: String
     @State private var password = ""
     @State private var alias = ""
     @State private var secret = ""
-    @State private var remember = false
+    @State private var remember: Bool
+    @FocusState private var passwordFocused: Bool
     @State private var error: String?
     @State private var job: Task<Void, Never>?
+
+    init(site: XNATSite?, settings: XNATSettings) {
+        self.site = site
+        self.settings = settings
+        _name = State(initialValue: site?.name ?? "")
+        _address = State(initialValue: site?.base.absoluteString ?? "")
+        _username = State(initialValue: site?.account ?? "")
+        _remember = State(initialValue: site?.remembered ?? false)
+    }
 
     private var ready: Bool {
         guard !settings.changing, !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
@@ -106,7 +168,7 @@ private struct XNATSignIn: View {
                 }.pickerStyle(.segmented)
                 if method == .password {
                     TextField("Username", text: $username)
-                    SecureField("Password", text: $password)
+                    SecureField("Password", text: $password).focused($passwordFocused)
                 } else {
                     if let site { Text("Account: " + site.account) }
                     TextField("Alias", text: $alias)
@@ -129,12 +191,7 @@ private struct XNATSignIn: View {
             }
         }
         .padding(24).frame(width: 480)
-        .onAppear {
-            name = site?.name ?? ""
-            address = site?.base.absoluteString ?? ""
-            username = site?.account ?? ""
-            remember = site?.remembered ?? false
-        }
+        .onAppear { if site != nil { passwordFocused = true } }
         .onChange(of: method) {
             password = ""
             secret = ""

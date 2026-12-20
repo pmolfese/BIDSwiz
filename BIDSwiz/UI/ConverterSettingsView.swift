@@ -52,7 +52,7 @@ struct AppSettingsView: View {
                 }
                 SourcePlugin.bundled.first(where: { $0.id == pluginID })?.settings()
             }
-            .padding(20).frame(width: 560, height: 440)
+            .padding(20).frame(width: 560, height: 550)
             .tabItem { Label("Plug-ins", systemImage: "puzzlepiece.extension") }.tag(SettingsTab.plugins)
         }
     }

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BIDSwiz manual · From DICOM to BIDS</title>
+  <meta name="description" content="Find recent XNAT sessions, sort by multiple columns, save scanner searches and review MRI series before exporting BIDS on macOS.">
+  <link rel="icon" href="images/app-icon.png">
+  <link rel="stylesheet" href="manual.css">
+  <script defer src="session-sort.js"></script>
+</head>
+<body>
+<a class="skip" href="#start">Skip to guide</a>
+<header><div>
+  <a class="brand" href="#start"><img width="40" height="40" src="images/app-icon.png" alt="">BIDSwiz <span>Manual</span></a>
+  <a href="https://github.com/pmolfese/BIDSwiz">GitHub ↗</a>
+</div></header>
+<div class="layout">
+<nav aria-label="Chapters">
+  <strong>In this guide</strong>
+  <a href="#start">Getting started</a>
+  <a href="#import">01 &nbsp; Choose a source</a>
+  <a href="#xnat">02 &nbsp; Browse XNAT</a>
+  <a class="sub" href="#read-only">Read-only access</a>
+  <a class="sub" href="#recent">Large projects</a>
+  <a class="sub" href="#filters">Column filters</a>
+  <a class="sub" href="#columns">Choose columns</a>
+  <a class="sub" href="#sorting">Sort by several fields</a>
+  <a class="sub" href="#searches">Saved searches</a>
+  <a class="sub" href="#fields">Session fields</a>
+  <a class="sub" href="#downloads">Download options</a>
+  <a href="#review">03 &nbsp; Review series</a>
+  <a href="#pairing">04 &nbsp; Check pairings</a>
+  <a href="#output">05 &nbsp; Export BIDS</a>
+  <a href="#batch">06 &nbsp; Run a batch</a>
+</nav>
+<main id="start">
+  <div class="eyebrow">MRI workflow &nbsp; / &nbsp; macOS 14+</div>
+  <h1>From DICOM to BIDS</h1>
+  <p class="lead">Follow one MRI session from the scanner to its final filenames. Then save the rules for the rest of your study.</p>
+  <p>Install <a href="https://github.com/pmolfese/BIDSwiz/releases">BIDSwiz</a> and
+    <a href="https://github.com/rordenlab/dcm2niix">dcm2niix</a> on your Mac. If BIDSwiz can’t find the converter, choose its executable in <b>Settings → General</b>.</p>
+  <aside><b>Development build</b> &nbsp; XNAT and saved searches are in the <a href="https://github.com/pmolfese/BIDSwiz#build-from-source">source build</a>. This guide uses fictional projects and identifiers.</aside>
+  <section id="import">
+    <div class="eyebrow">01 &nbsp; / &nbsp; Import</div>
+    <h2>Choose a source</h2>
+    <p>Start in <b>Import</b>. Either route opens the same review workspace. Use one representative session to check your rules first.</p>
+    <div class="routes">
+      <div><h3>Local files</h3><p>Drop a DICOM folder or a ZIP, tar, TGZ or tar.gz archive. You can also use the file chooser.</p><a href="#review">Continue to Review →</a></div>
+      <div><h3>XNAT</h3><p>Connect in Plug-ins, then choose a project, search by scanner or open a scan-level .xcat catalog.</p><a href="#xnat">Connect to XNAT →</a></div>
+    </div>
+    <details><summary>See the local import window</summary>
+      <a href="images/import.png"><img loading="lazy" width="2600" height="1700" src="images/import.png" alt="Local import with a DICOM drop area and chooser"></a>
+    </details>
+  </section>
+  <section id="xnat">
+    <div class="eyebrow">02 &nbsp; / &nbsp; XNAT</div>
+    <h2>Browse XNAT</h2>
+    <p>Open a project or follow one scanner across projects. In this example, you’ll find recent sessions from scanner <code>MR-03</code>, <a href="#sorting">sort each project’s scans newest first</a> and <a href="#searches">save the view</a> for next week.</p>
+    <div class="connect" id="read-only">
+      <div><h3>Read-only access</h3>
+        <p>Look for the shield in <b>Settings → Plug-ins → XNAT</b>. BIDSwiz lets you browse projects, search sessions and download scans. It blocks uploads, edits and deletions of study data, even if you own the project.</p>
+        <p>This protection is always on. It covers Import, Batch, saved searches and .xcat catalogs. Conversion and export write to the destination you choose outside XNAT.</p>
+      </div>
+      <a href="images/xnat-access.png"><img width="1120" height="880" src="images/xnat-access.png" alt="XNAT plug-in settings with the Read-only access shield beside XNAT and a fictional server connection"></a>
+    </div>
+    <details>
+      <summary>What can change on the server?</summary>
+      <p>Signing in can issue an <a href="https://wiki.xnat.org/xnat-api/user-alias-token-api">alias token</a>. BIDSwiz verifies the account and can start, renew and end its own <a href="https://wiki.xnat.org/xnat-api/user-session-management-api">login session</a>. Ending a login leaves the imaging sessions intact.</p>
+      <p>The shield describes what BIDSwiz enforces. Your XNAT account and token retain their existing permissions. If you also need the server to restrict changes, ask your project owner about the <a href="https://wiki.xnat.org/documentation/understanding-user-roles-and-permissions">Project Collaborator role</a>.</p>
+      <p>If BIDSwiz reports a blocked request, it stopped that request before sending it. Check the final HTTPS server address and site path in Plug-ins. BIDSwiz declines redirects. If the problem persists, report the action and app version without sharing passwords, tokens or study identifiers.</p>
+    </details>
+    <h3>Connect to a server</h3>
+    <div class="connect">
+      <div>
+        <p>Open <b>Settings → Plug-ins → Add server…</b> and check the full HTTPS address, including any site path.</p>
+        <p>Enter your XNAT username and password. BIDSwiz requests an alias token and discards the password. For sites requiring browser sign-in, create a token under <b>Manage Alias Tokens</b> on the XNAT website and choose <b>Alias token</b> here.</p>
+      </div>
+      <a href="images/xnat-sign-in.png"><img width="960" height="776" src="images/xnat-sign-in.png" alt="Sign-in sheet with Password and Alias token options and an unchecked Keep me signed in box"></a>
+    </div>
+    <p><b>Keep me signed in</b> saves a reusable token in this Mac’s Keychain. Otherwise it stays in memory. Sign-out clears local access. Revoke tokens on the XNAT website.</p>
+    <p>To reconnect, choose <b>Sign in…</b> or <b>Update sign-in…</b> beside the saved server. BIDSwiz fills in the server URL, name and username. Enter your password or switch to <b>Alias token</b>. Choose <b>Add server…</b> for a different server or account.</p>
+    <h3 id="recent">Find recent scans in a large project</h3>
+    <p>Choose <b>Import → XNAT</b>. Select a project and use <b>All scanners</b> or pick one scanner from its list. To follow a scanner across projects, choose <b>All projects</b>, enter its exact identifier and click <b>Search</b>.</p>
+    <p>Start with <b>Last 30 days</b>. Use <b>Date added</b> to catch recent uploads, including scans acquired months ago. Use <b>Scan date</b> to find what the scanner acquired in that period. Choose <b>All dates</b> to include older and undated sessions.</p>
+    <aside><b>How fast is a search?</b> In one test, a date-filtered search returned 196 session rows in one page in 303 ms. That timing covers the listing alone. Your server and network affect the result. BIDSwiz waits for you to choose sessions before downloading DICOMs.</aside>
+    <ul>
+      <li><b>Fewer requests.</b> BIDSwiz sends the date range to XNAT and stops once all matching pages arrive. Narrowing a loaded 30-day window to seven days reuses the same rows.</li>
+      <li><b>Local changes.</b> Sort columns, search the loaded sessions or filter a field you already have without another server request. Widening the dates, switching date fields or showing new acquisition metadata can fetch more rows or fields.</li>
+      <li><b>Full history when needed.</b> If XNAT rejects the range or its upload-date results look unreliable, BIDSwiz checks the full history. During <b>Recent scans first</b>, you can check and download individual sessions while the remaining pages load. Wait for the search to finish before using <b>Select shown</b>.</li>
+    </ul>
+    <details>
+      <summary>Check date limits, slow downloads or unsupported identifiers</summary>
+      <p>Refresh the browser, then choose <b>Show XNAT Log</b> beside the warning or in <b>Settings → Plug-ins → XNAT</b>. Finder reveals <code>~/Library/Logs/BIDSwiz/XNAT.log</code>. Check the newest projects or sessions line for rejected IDs and reasons such as missing fields or whitespace.</p>
+      <p>For the default search, look for <code>dateFilter=insert_date days=30</code>. A line with <code>fallback=full</code> means BIDSwiz checked the full history. Each completed ZIP transfer records the scan number, compressed bytes and elapsed milliseconds.</p>
+      <p>BIDSwiz keeps valid projects and sessions visible. If a scan ID fails validation during a full session download, BIDSwiz stops to avoid importing an incomplete session. The local log contains timestamps, counts and error categories. It omits credentials, server addresses, identifiers and study names.</p>
+      <a href="images/xnat-log.png"><img loading="lazy" width="2120" height="1176" src="images/xnat-log.png" alt="Show XNAT Log beside a warning that two projects and one session were skipped. Valid results remain visible."></a>
+    </details>
+    <figure>
+      <a href="images/xnat-browser.png"><img width="2120" height="1176" src="images/xnat-browser.png" alt="All projects selected with MR-03 in the scanner field. Eleven example sessions from several projects are shown. Save search is at top right."></a>
+      <figcaption>A scanner search across projects. Each row is one MR session. Select any screenshot to enlarge it.</figcaption>
+    </figure>
+    <h3 id="filters">Filter the session table</h3>
+    <div class="connect">
+      <div>
+        <p>In Import or Batch, click the <b>funnel</b> beside a column name. Check one or more values. Two checked projects include either project. Adding a scanner filter requires a match in both columns. Click the column name itself to sort.</p>
+        <p>An outlined funnel fills with your Mac’s accent color when that column has a filter. Hover over a filled funnel to see the selected values or date range.</p>
+        <p><b>Right-click or Control-click a filled funnel</b> to clear just that column’s filter immediately. You can also click it and choose <b>Clear filter</b>. Open <b>Filters</b> beside the search box to manage all filters, including those on hidden columns.</p>
+        <p>Choose <b>Scanned</b> for acquisition dates or <b>Added</b> for upload dates. Check individual days or choose <b>Date range</b> to include every day from the start through the end. Clear the fixed dates to return to the previous rolling window.</p>
+        <p>For a particular study, choose <b>MR session</b> or use <b>Accession ID</b> to distinguish sessions with the same label. Choose <b>Scanner</b> to select machines within a project, or <b>Project</b> to narrow a scanner search across projects.</p>
+      </div>
+      <a href="images/xnat-header-dates.png"><img width="792" height="768" src="images/xnat-header-dates.png" alt="The Scanned funnel opens a list of dates, a Date range option and Clear filter. Three days are checked."></a>
+    </div>
+    <figure>
+      <a href="images/xnat-header-filters.png"><img loading="lazy" width="2120" height="1176" src="images/xnat-header-filters.png" alt="Filled funnels on Project and Scanned. Three sessions match, sorted by project and then newest scan first."></a>
+      <figcaption>The search covers scanner MR-03. The filled funnels narrow it to CEDAR or MOTOR and to April 12, 19 or 20. The arrow on Project shows the primary sort.</figcaption>
+    </figure>
+    <p>In the <a href="images/xnat-filters.png">Filters panel</a>, the number beside each value tells you how many sessions match it with the other filters in place. Click a filter at the top to edit it, or use its × to clear it. <b>Clear filters</b> leaves the project or scanner search and free text in place.</p>
+    <details><summary>Compare the date range with the individual days</summary>
+      <p>The inclusive April 12–20 range also returns the April 13 session, bringing the total to four.</p>
+      <a href="images/xnat-date-range.png"><img loading="lazy" width="792" height="682" src="images/xnat-date-range.png" alt="From April 12 through April 20, four of eleven sessions match."></a>
+    </details>
+    <h3 id="columns">Choose the columns you need</h3>
+    <div class="connect">
+      <div>
+        <p>In Import or Batch, open <b>Columns</b> above the XNAT table. Check the fields you want and drag headers to reorder them. <b>Use</b> and <b>MR session</b> stay visible.</p>
+        <p>For a scanner check, show <b>Field strength</b> and <b>Coil</b>. For a weekly import, put <b>Added</b> beside <b>Scanned</b> to spot late uploads. Hover over a session label to check its accession ID.</p>
+        <p>A new acquisition field may trigger a metadata request. A dash means XNAT returned no value. Hiding a column leaves its filter active. Use <b>Filters</b> to check hidden fields.</p>
+        <p><b>Reset</b> restores the standard columns and sorts newest first by the date field in the search. A scan-level catalog has a fixed set of sortable columns.</p>
+      </div>
+      <a href="images/xnat-columns.png"><img width="808" height="954" src="images/xnat-columns.png" alt="Columns lists Project ascending first and Scanned newest first second, with a button to update Weekly scans"></a>
+    </div>
+    <h3 id="sorting">Sort by project, then newest scan</h3>
+    <p>Click <b>Project</b> to put projects in alphabetical order. Hold <kbd>Option</kbd> and click <b>Scanned</b> to put the newest acquisition first <em>within each project</em>. Read the sort order from left to right above the table.</p>
+    <figure id="sort-demo">
+      <div class="sort-controls" hidden>
+        <strong>Try the headers</strong>
+        <label>Then by <select aria-label="Add a sort column"></select></label>
+        <button type="button">Reset</button>
+      </div>
+      <p role="status">Project · ascending → Scanned · newest first</p>
+      <table aria-label="Example sessions for scanner MR-03">
+        <thead><tr><th scope="col">MR session</th><th scope="col">Project</th><th scope="col">Scanned</th></tr></thead>
+        <tbody>
+          <tr><td>Rest 04</td><td>CEDAR</td><td>2026-04-19</td></tr>
+          <tr><td>Rest 01</td><td>CEDAR</td><td>2026-04-12</td></tr>
+          <tr><td>Motor 03</td><td>MOTOR</td><td>2026-04-20</td></tr>
+          <tr><td>Motor 02</td><td>MOTOR</td><td>2026-04-13</td></tr>
+        </tbody>
+      </table>
+      <figcaption>Four fictional sessions from MR-03. After sorting by project and scan date, April 19 leads CEDAR and April 20 leads MOTOR. This example works offline.</figcaption>
+    </figure>
+    <p>Click the primary header again to reverse it. Option-click a secondary header to reverse that field while keeping its priority. Clicking a different header without Option starts a new sort. In BIDSwiz, click <b>Use</b> to bring checked sessions to the top. Sorting preserves checks and filters. Blank values come last in each group.</p>
+    <p>Prefer menus? Open <b>Columns → Then by</b> and choose a field. The numbers show priority. Click an entry to reverse it, the up chevron to move it earlier or the minus button to remove it.</p>
+    <details>
+      <summary>See the same sort in BIDSwiz</summary>
+      <a href="images/xnat-sort.png"><img loading="lazy" width="2120" height="1176" src="images/xnat-sort.png" alt="Project names in alphabetical order. Within CEDAR the April 19 scan appears above April 12."></a>
+    </details>
+    <h3 id="searches">Save a search you’ll use again</h3>
+    <ol>
+      <li><b>For one project,</b> choose the project in the sidebar. Leave <b>All scanners</b> selected or choose an identifier reported by that project.</li>
+      <li><b>For one scanner across projects,</b> choose <b>All projects</b>. Enter the exact scanner identifier, such as <code>MR-03</code>, and click <b>Search</b>. Choosing the scanner in a project first carries its value over.</li>
+      <li>Choose <b>Date added</b> for new uploads or <b>Scan date</b> for acquisitions. Pick the last 7, 30 or 90 days, or all dates. The window moves forward each day.</li>
+      <li>Choose your <a href="#filters">filters</a>, <a href="#columns">columns</a> and <a href="#sorting">sort order</a>, then click <b>Save search…</b>. Give the search a non-identifying name such as <b>Weekly scans</b> and optionally select <b>Open by default for this account</b>.</li>
+    </ol>
+    <p>Reopen a search from <b>Saved searches</b> to fetch fresh results. That menu also lets you change the default or delete a search. Use <b>First project</b> to clear a default.</p>
+    <aside><b>What stays on this Mac?</b> BIDSwiz saves the search name, scope, column layout and sort order for that connection. It remembers project, scanner, date, field strength, coil, modality and session type filters. Session labels, subject IDs, accession IDs, operators, free text, selections and results are excluded. Removing the server removes its searches.</aside>
+    <p><b>Done</b> keeps column changes in this window. <b>Save search…</b> stores the layout and every sort priority and direction. To revise an existing search, reopen it and keep its project or scanner scope and rolling window. Change the filters, layout or sort order, then choose <b>Columns → Update</b> beside its name. Only that search changes.</p>
+    <h3 id="fields">Read the session table</h3>
+    <p>The <a href="https://wiki.xnat.org/xnat-api/experiment-api">XNAT experiment listing</a> always includes <code>ID</code> and <code>URI</code>. With no columns specified it also includes <code>label</code>, <code>project</code>, <code>xsiType</code>, <code>date</code> and <code>insert_date</code>. BIDSwiz explicitly requests <a href="https://wiki.xnat.org/xnat-api/experiment-data-rest-xml-path-shortcuts">scanner and subject ID</a> and limits the list to MR sessions.</p>
+    <table>
+      <thead><tr><th>Browser</th><th>XNAT field</th><th>What to check</th></tr></thead>
+      <tbody>
+        <tr><td>Use</td><td>Local choice</td><td>Check the sessions to download.</td></tr>
+        <tr><td>MR session</td><td>label, ID</td><td>Hover for the unique accession ID when labels repeat.</td></tr>
+        <tr><td>Project</td><td>project</td><td>Distinguish studies in a scanner search.</td></tr>
+        <tr><td>Scanner</td><td>scanner</td><td>Use the site’s session value. A dash means it was unavailable.</td></tr>
+        <tr><td>Subject ID</td><td>subject_ID</td><td>Use for lookup. Confirm the BIDS participant separately.</td></tr>
+        <tr><td>Added</td><td>insert_date</td><td>When XNAT received the record.</td></tr>
+        <tr><td>Scanned</td><td>date</td><td>When the session was acquired.</td></tr>
+        <tr><td>Accession ID</td><td>ID</td><td>The unique XNAT experiment identifier.</td></tr>
+        <tr><td>Field strength</td><td>fieldStrength</td><td>The magnetic field strength reported for the session.</td></tr>
+        <tr><td>Coil</td><td>coil</td><td>The coil recorded for the MR session.</td></tr>
+        <tr><td>Session type</td><td>session_type</td><td>The site’s session classification.</td></tr>
+        <tr><td>Modality</td><td>modality</td><td>The imaging modality. The browser still lists MR sessions only.</td></tr>
+        <tr><td>Operator</td><td>operator</td><td>The recorded operator, if your site provides it.</td></tr>
+      </tbody>
+    </table>
+    <details open><summary>Check a scanner before your first download</summary>
+      <p>Open a known project with <b>All dates</b>. Find a familiar session and read its <b>Scanner</b> value. Search for that identifier under <b>All projects</b> and confirm the same accession appears. Try a known session from a second project on that scanner. No image download is needed.</p>
+      <p>If the column is blank or identical for several machines, ask your site which identifiers it stores at session level. A DICOM station name or device serial number can differ from XNAT’s scanner field. A wildcard search is unavailable.</p>
+    </details>
+    <h3 id="downloads">Bring sessions into Review</h3>
+    <p>Check the selection count. Filtering keeps hidden sessions checked and includes them in the download. Click <b>Clear hidden</b> to uncheck just those sessions. Use <b>Select shown</b> to check all visible sessions. Changing the project or scanner scope, refreshing or opening a saved search clears selections.</p>
+    <p>For one session choose <b>Download &amp; review</b>. For several choose <b>Review one first…</b> to queue the rest after the example opens. BIDSwiz downloads each scan’s DICOM resource as a ZIP and checks the extracted files locally.</p>
+    <p>Watch the scan number and bytes received. The progress bar shows the percentage of the current ZIP when XNAT reports its size. After the download, BIDSwiz verifies the files and converts the DICOMs for Review.</p>
+    <h3>Keep original DICOMs</h3>
+    <p>By default, BIDSwiz removes temporary ZIPs and extracted DICOMs after conversion. To save one ZIP per scan, check <b>Settings → Plug-ins → Keep DICOM ZIPs after conversion</b> before downloading or adding studies to Batch. Use <b>Open</b> to see <code>~/Downloads/BIDSwiz</code> or <b>Choose…</b> to select another folder.</p>
+    <p>BIDSwiz creates a separate folder for each verified download. Saved ZIPs can contain identifying information and stay on disk until you remove them. Choose a location approved for your data.</p>
+    <details><summary>Using a .xcat catalog instead</summary><p>Choose <b>Open .xcat…</b> for a scan-level DICOM catalog. Choose the matching server and confirm relative links. Check the session IDs and selected scan counts before continuing. The catalog supplies the selection, so saved searches and dates don’t apply here.</p></details>
+  </section>
+  <section id="review">
+    <div class="eyebrow">03 &nbsp; / &nbsp; Review</div>
+    <h2>Give each series a destination</h2>
+    <p>Use the eye to inspect a series. In <b>Match scans</b>, choose a criterion shared by your resting-state echoes. In <b>Name files</b>, set the task to <code>rest</code>. Check the proposed names and exclude unwanted localizers.</p>
+    <figure><a href="images/review.png"><img loading="lazy" width="2600" height="1700" src="images/review.png" alt="Review series with a rule applied to three resting-state echoes"></a>
+      <figcaption>The Cedar Rest Pilot uses the same task label across echoes. Each echo keeps its own filename.</figcaption></figure>
+    <details><summary>Optional physiology recordings</summary>
+      <p>Choose <b>Add physiology…</b> in Review. Verify the recording’s acquisition, sampling rate and start time. Use <b>Override run assignment…</b> to correct a match.</p>
+      <a href="images/physiology.png"><img loading="lazy" width="2600" height="1700" src="images/physiology.png" alt="Physiology inspector showing acquisition and timing settings"></a>
+    </details>
+  </section>
+  <section id="pairing">
+    <div class="eyebrow">04 &nbsp; / &nbsp; Fieldmaps</div>
+    <h2>Check the correction targets</h2>
+    <p>In Review, follow the arrow from the fieldmap to the run it corrects. Open <b>Fieldmap associations</b> and click the chevron beside a target run. Each row underneath shows a correction source on the left and the target it corrects on the right.</p>
+    <p>For example, a three-echo resting-state run can have three pairings. With <b>Match corresponding echoes</b>, reverse-blip echo 1 corrects target echo 1, echo 2 corrects echo 2, and so on. If your protocol uses a single correction for all echoes, choose <b>Share one estimate across echoes</b>.</p>
+    <p>Collapse a run to hide its rows while keeping all the links. To change a single pairing for this import, click its pencil, choose the source and target echoes and click <b>Save</b>.</p>
+    <figure><a href="images/associations.png"><img loading="lazy" width="2600" height="1700" src="images/associations.png" alt="Fieldmap associations grouped by the target run"></a></figure>
+  </section>
+  <section id="output">
+    <div class="eyebrow">05 &nbsp; / &nbsp; Output</div>
+    <h2>Check filenames and export</h2>
+    <p>Choose the destination and confirm the participant and optional session using your study key. Look for unresolved assignments, identifying metadata and unexpected filenames. For example, the second echo might be named <code>sub-017_ses-01_task-rest_echo-2_bold.nii.gz</code>.</p>
+    <figure><a href="images/output.png"><img loading="lazy" width="2600" height="1700" src="images/output.png" alt="Output showing the participant, session, destination and proposed BIDS filenames"></a></figure>
+    <p>Choose <b>Finalize BIDS export</b> to write the included images, sidecars and selected recordings to your destination. Check the resulting dataset before sharing it.</p>
+  </section>
+  <section id="batch">
+    <div class="eyebrow">06 &nbsp; / &nbsp; Batch</div>
+    <h2>Reuse the protocol</h2>
+    <p>Choose <b>Save configuration… → BIDSwiz</b> to keep the editable rules. Press <kbd>⌘B</kbd> to open Batch. Choose that protocol, add one local study per row or use <b>Add from XNAT…</b>. Confirm labels and destination before clicking <b>Run batch</b>.</p>
+    <figure><a href="images/batch.png"><img loading="lazy" width="1480" height="700" src="images/batch.png" alt="Batch window with the selected protocol and the participant queue"></a></figure>
+    <p>A saved search finds sessions. A saved protocol tells BIDSwiz how to convert them. Each remote session downloads when its row runs. If sign-in expires, update it in Plug-ins and run the batch again. Completed rows are skipped.</p>
+  </section>
+  <footer><a href="#start">Back to top ↑</a><a href="https://github.com/pmolfese/BIDSwiz/blob/HEAD/docs/workflow-reference.md">Workflow reference ↗</a></footer>
+</main>
+</div>
+</body>
+</html>

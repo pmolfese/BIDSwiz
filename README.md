@@ -4,9 +4,11 @@
 
 # BIDSwiz
 
-Turn a folder of MRI DICOMs into a BIDS dataset you can inspect before you write a single file to your study directory. Drop a scan session into BIDSwiz, check what each series will be called, and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
+Turn MRI DICOMs into a BIDS dataset you can inspect before writing to your study directory. Drop a local scan session into BIDSwiz or [import from XNAT](#import-from-xnat) in the development build. Check what each series will be called and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
 
 **[Download BIDSwiz v0.2.0 for macOS (ZIP)](https://github.com/pmolfese/BIDSwiz/releases/download/v0.2.0/BIDSwiz_020.zip)** · [All releases and release notes](https://github.com/pmolfese/BIDSwiz/releases)
+
+**Illustrated manual** · Open [docs/index.html](docs/index.html) in a browser from a local checkout. The guide follows one session from import through BIDS export and batch conversion. It also documents the development build’s XNAT features.
 
 ![Review series with an arrow from the reverse-blip fieldmap to the resting-state run and a shared task label for its three echoes](docs/images/review.png)
 
@@ -32,9 +34,21 @@ cd BIDSwiz
 open .build/BIDSwiz.app
 ```
 
-## From the scanner to a dataset
+## Import from XNAT
 
-**XNAT in the development build.** In **BIDSwiz → Settings → Plug-ins**, add an HTTPS server and sign in with your XNAT username and password. BIDSwiz requests an alias token automatically. You can also enter a token from your XNAT account. Select **XNAT** in Import to browse projects or open a scan-level `.xcat` catalog. Download one MR session for review or send several to Batch. The [XNAT guide](docs/workflow-reference.md#xnat-import) covers optional Keychain storage, catalog compatibility, and retrying a transfer.
+The [development build](#build-from-source) includes XNAT as a source in **Import** and **Batch**. Browse the MR sessions you can access, choose the ones you need and send them straight to the same review workflow as local files.
+
+![XNAT session browser with a scanner search across projects and filters on Project and Scanned](docs/images/xnat-header-filters.png)
+
+1. **Connect once.** In **Settings → Plug-ins → Add server…**, enter the HTTPS address and your XNAT credentials. BIDSwiz uses the password once to request an alias token. You can also supply a token directly. **Keep me signed in on this Mac** stores the token in Keychain. The [read-only shield](docs/workflow-reference.md#read-only-access) means BIDSwiz blocks uploads, edits and deletion of study data.
+2. **Find recent sessions.** Choose **Import → XNAT** and pick a project, or search **All projects** by exact scanner ID. The default search requests the last 30 days by **Date added**, so a scan acquired last month and uploaded today still appears. Choose **Scan date** to search by acquisition instead.
+3. **Arrange the results.** Choose **Columns** to show fields such as coil and field strength. Drag headers to rearrange them. Click **Project**, then Option-click **Scanned** for the [newest scans within each project](docs/images/xnat-sort.png). Use a funnel to filter a column, hover to check the filter and right-click to clear it.
+4. **Save your view.** Use **Save search…** to remember the scope, reusable filters, column layout and each sort field’s priority and direction. Make a search the default for that account to open it with fresh results each time.
+5. **Download and review.** Choose **Download & review** for one session or **Add to Batch…** for several. Have a scan-level catalog? Choose **Open .xcat…**. BIDSwiz verifies one DICOM ZIP per scan and removes temporary files after conversion. To retain the ZIPs, enable **Keep DICOM ZIPs after conversion** in Plug-ins and choose an approved folder. The default is `~/Downloads/BIDSwiz`.
+
+**Browsing large projects.** BIDSwiz asks XNAT for the requested date range and reuses the rows it already has when you narrow that range. Sorting and filtering loaded values happen on your Mac. If the server cannot reliably filter by upload date, BIDSwiz checks the full history so late uploads are included. [Explore saved searches and session fields](docs/workflow-reference.md#saved-searches-and-session-fields) or [check a slow listing or download](docs/workflow-reference.md#troubleshoot-xnat-listings).
+
+## From the scanner to a dataset
 
 **Import once.** Drop a study folder or a ZIP, tar, or tgz archive. For a typical single folder, dcm2niix reads the DICOMs in place. BIDSwiz keeps the converted images in a local review cache, ready for previews and export.
 
@@ -55,7 +69,7 @@ Click the **eye** beside a series to see the center of its first volume in three
 
 ![Physiology showing the cardiac and respiratory recordings linked to the three-echo run, with controls for acquisition and start offset](docs/images/physiology.png)
 
-**Check the blip pairing.** In **Review series**, connect the rings beside a fieldmap and its target run. An arrow shows which run the fieldmap corrects. In **Fieldmap associations**, read each row from its correction source to its target scan. Pairings are grouped by target run. Use the pencil to change either scan or echo, then choose **Save** to apply the correction to this import. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
+**Check the blip pairing.** In **Review series**, connect the rings beside a fieldmap and its target run. An arrow shows which run the fieldmap corrects. In **Fieldmap associations**, read each row from its correction source to its target scan. Expand a target run to inspect the individual pairings. A three-echo run can show three rows under one heading. Collapsing the run leaves every link intact. Use the pencil to change either scan or echo, then choose **Save** to apply the correction to this import. Matching echoes is the default for multi-echo runs. If your protocol uses a single estimate across echoes, choose that option here.
 
 ![Fieldmap associations grouped by target run, with a pencil beside each source and target echo pairing](docs/images/associations.png)
 
@@ -96,6 +110,7 @@ Both external formats include an example command. Enable **Save a companion scri
 - All conversion happens on your Mac. The [workflow reference](docs/workflow-reference.md) covers cache cleanup, archive handling, scanner metadata, and de-identification considerations.
 - The app bundles MRI filename rules for **BIDS 1.11.2** and **1.10.0**. Choose the version in Settings. Use the full BIDS Validator separately when validating a dataset.
 - In Xcode, select the **BIDSwiz** scheme and **My Mac**, then press **⌘U** to test converter discovery, Review guidance, rule matching, run allocation, multi-echo naming, and automatic blip association. The suite also covers participant and session label validation, archive extraction, dcm2bids configuration generation, protocol save, reload and migration, physiology timing and assignment, NIfTI previews, diffusion gradients, BOLD timing, fieldmap links, and GRE fieldmaps. A smoke test also imports one synthetic MR series with dcm2niix. It skips when the converter is unavailable. To test a specific installation, set `BIDSWIZ_DCM2NIIX` to its executable path in the scheme’s test environment.
+- The Xcode suite includes [XNAT read-only enforcement tests](BIDSwizTests/XNATReadOnlyTests.swift). They check that blocked requests never reach the transport. The [plug-in tests](BIDSwizTests/XNATTests.swift) exercise the allowed operations against a simulated server. Both run without XNAT credentials.
 - Run `./scripts/test-native.sh` from the checkout for the native regression suite, including real DICOM conversion when a converter is available. Add `--ui` for window and keyboard tests in a logged-in macOS session.
 - BIDSwiz’s original code carries P. Molfese’s NIH government-work notice. See the [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 

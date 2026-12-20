@@ -44,6 +44,142 @@ import SwiftUI
         precondition(FileManager.default.fileExists(atPath: image.path))
     }
 
+    @MainActor static func checkXNATSignIn(window: NSWindow) async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = XNATSite(id: UUID(), name: "Lab A", base: URL(string: "https://a.example/xnat")!,
+                             account: "alice", remembered: false)
+        let second = XNATSite(id: UUID(), name: "Lab B", base: URL(string: "https://b.example")!,
+                              account: "bob", remembered: true)
+        defaults.set(try JSONEncoder().encode([first, second]), forKey: "xnat.servers.v1")
+        let settings = XNATSettings(defaults: defaults)
+        let host = NSHostingView(rootView: XNATPreferences(settings: settings).padding())
+        window.contentView = host
+        defer { window.contentView = nil }
+        func findList(_ view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.compactMap(findList).first
+        }
+        func fields(in view: NSView) -> [NSTextField] {
+            if let field = view as? NSTextField, field.isBezeled { return [field] }
+            return view.subviews.flatMap { fields(in: $0) }
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        let list = findList(host)!
+        func check(_ title: String, site: XNATSite?) async throws {
+            let source: NSView
+            if let site {
+                let row = settings.sites.firstIndex(of: site)!
+                source = list.view(atColumn: 0, row: row, makeIfNecessary: true)!
+            } else { source = host }
+            _ = button(title, in: source).accessibilityPerformPress?()
+            try await Task.sleep(for: .milliseconds(450))
+            let sheet = window.attachedSheet!.contentView!
+            let inputs = fields(in: sheet)
+            let values = inputs.filter { !($0 is NSSecureTextField) }.map(\.stringValue)
+            precondition(values == [site?.base.absoluteString ?? "", site?.name ?? "", site?.account ?? ""])
+            precondition(inputs[0].isEnabled == (site == nil))
+            let password = inputs.first { $0 is NSSecureTextField }!
+            precondition(password.stringValue.isEmpty)
+            _ = button("Cancel", in: sheet).accessibilityPerformPress?()
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        try await check("Sign in…", site: first)
+        try await check("Update sign-in…", site: second)
+        try await check("Add server…", site: nil)
+        try await check("Sign in…", site: first)
+        precondition(settings.sites == [first, second])
+        print("Passed XNAT sign-in, account switching and blank new server checks.")
+    }
+
+    @MainActor static func checkXNATHeaderFilters(window: NSWindow) async throws {
+        var opened: XNATHeaderFilter?
+        var updated: XNATColumnFilters?
+        let rows = [XNATSession(id: "E1", label: "MR1", project: "Demo")]
+        func table(_ filters: XNATColumnFilters, enabled: Bool = true) -> some View {
+            Table(rows, sortOrder: .constant([XNATSessionSort(.project)])) {
+                TableColumn(XNATColumn.project.headerTitle, sortUsing: XNATSessionSort(.project)) { Text($0.project) }
+                TableColumn(XNATColumn.label.headerTitle, sortUsing: XNATSessionSort(.label)) { Text($0.label) }
+            }.overlay {
+                XNATHeaderFilters(filters: Binding(get: { filters }, set: { updated = $0 }),
+                                  enabled: enabled) { opened = $0 }
+            }.padding()
+        }
+        let projects: XNATColumnFilter = .values(["Lab", "Demo", "", "Pilot"])
+        precondition(projects.compactDescription == "4 values")
+        precondition(XNATColumnFilter.dates(from: "2026-04-12", through: "2026-04-20").valueDescription == "2026-04-12 – 2026-04-20")
+        precondition(XNATColumnFilter.dates(from: "2026-04-12", through: "2026-04-12").valueDescription == "2026-04-12")
+        let host = NSHostingView(rootView: table([.project: projects]))
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(300))
+        func findTable(_ view: NSView) -> NSTableView? {
+            (view as? NSTableView) ?? view.subviews.compactMap(findTable).first
+        }
+        let native = findTable(host)!
+        let header = native.headerView!
+        let original = native.sortDescriptors
+        func checkTargets(projectDetail: String?) {
+            for (index, column) in native.tableColumns.enumerated() {
+                let rect = header.headerRect(ofColumn: index)
+                func hit(_ x: CGFloat) -> NSView? {
+                    host.hitTest(header.convert(NSPoint(x: x, y: rect.midY), to: host.superview))
+                }
+                let project = column.title == XNATColumn.project.headerTitle
+                let key: XNATColumn = project ? .project : .label
+                guard let button = hit(rect.minX + 15) as? NSButton else { fatalError("Missing funnel for \(key)") }
+                let detail = project ? projectDetail : nil
+                precondition(button.contentTintColor == (detail == nil ? .secondaryLabelColor : .controlAccentColor))
+                precondition(button.toolTip == "Filter \(key.title)" + (detail.map { "\n\($0)\nRight-click to clear this filter." } ?? ""))
+                precondition(hit(rect.midX) === header, "The column title must still sort")
+                opened = nil
+                button.performClick(nil)
+                precondition(opened?.column == key && updated == nil && native.sortDescriptors == original)
+            }
+        }
+        func secondaryClick(_ key: XNATColumn, control: Bool = false) {
+            let index = native.tableColumns.firstIndex { $0.title == key.headerTitle }!
+            let rect = header.headerRect(ofColumn: index)
+            let point = header.convert(NSPoint(x: rect.minX + 15, y: rect.midY), to: nil)
+            let button = host.hitTest(host.superview!.convert(point, from: nil)) as! NSButton
+            let event = NSEvent.mouseEvent(with: control ? .leftMouseDown : .rightMouseDown, location: point,
+                                           modifierFlags: control ? .control : [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            opened = nil
+            updated = nil
+            if control { button.mouseDown(with: event) } else { button.rightMouseDown(with: event) }
+            precondition(opened == nil && native.sortDescriptors == original)
+        }
+        checkTargets(projectDetail: "Missing, Demo, Lab, Pilot")
+        native.tableColumns[0].width -= 30
+        native.moveColumn(0, toColumn: 1)
+        try await Task.sleep(for: .milliseconds(250))
+        checkTargets(projectDetail: "Missing, Demo, Lab, Pilot")
+        host.rootView = table([.project: .values(["Demo"])])
+        try await Task.sleep(for: .milliseconds(250))
+        checkTargets(projectDetail: "Demo")
+        let both: XNATColumnFilters = [.project: projects, .label: .values(["MR1"])]
+        host.rootView = table(both, enabled: false)
+        try await Task.sleep(for: .milliseconds(250))
+        secondaryClick(.project)
+        precondition(updated == nil)
+        host.rootView = table(both)
+        try await Task.sleep(for: .milliseconds(250))
+        secondaryClick(.label)
+        precondition(updated == [.project: projects])
+        host.rootView = table(updated!)
+        try await Task.sleep(for: .milliseconds(250))
+        secondaryClick(.label)
+        precondition(updated == nil)
+        secondaryClick(.project, control: true)
+        precondition(updated == [:])
+        host.rootView = table(updated!)
+        try await Task.sleep(for: .milliseconds(250))
+        updated = nil
+        checkTargets(projectDetail: nil)
+        print("Passed XNAT filter button, secondary click, tooltip, sort target and column movement checks.")
+    }
+
     @MainActor static func checkRecentProtocols() async throws {
         let id = UUID().uuidString
         let defaults = UserDefaults(suiteName: id)!
@@ -504,7 +640,9 @@ import SwiftUI
                 precondition(table.window === window && !table.isHiddenOrHasHiddenAncestor && !table.visibleRect.isEmpty,
                              "Review table collapsed after returning from Import")
             }
+            try! await checkXNATHeaderFilters(window: window)
             try! await checkCollapsedEchoPreviews(window: window)
+            try! await checkXNATSignIn(window: window)
             await checkAssociationViewer(window: window)
             let naming = AppStore()
             naming.workspace = ReviewFixture.overlappingBlips(addEchoEstimate: false)

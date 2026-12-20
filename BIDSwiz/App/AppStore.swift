@@ -190,14 +190,14 @@ final class ImportCache {
             let data = try Engine.request(command, values: payload)
             let jobID = UUID(); activeJobID = jobID
             busy = true; activity = title; progress = nil
-            let staging = remote == nil ? nil : (extra["paths"] as? [String])?.first.map { URL(fileURLWithPath: $0) }
+            let staging = remote == nil ? nil : (extra["cacheDirectory"] as? String).map { RemoteStaging(cache: URL(fileURLWithPath: $0)) }
             let work = Task.detached(priority: .userInitiated) {
                 let report: (JobProgress) -> Void = { update in
                     Task { @MainActor in if self.activeJobID == jobID { self.progress = update } }
                 }
-                defer { if let staging { try? FileManager.default.removeItem(at: staging) } }
+                defer { staging?.remove() }
                 if let remote, let staging {
-                    try await remote.download(into: staging, progress: NativeProgress(report))
+                    try await remote.download(into: staging.input, progress: NativeProgress(report))
                     try Task.checkCancellation()
                 }
                 return try Engine.run(data, onProgress: report)
@@ -300,7 +300,7 @@ final class ImportCache {
         do { cache = try ImportCache(session: AppJobs.shared.cache) }
         catch { self.error = error.localizedDescription; return }
         if remote == nil { sourceID = SourcePlugin.localID }
-        let paths = remote == nil ? urls.map(\.path) : [cache.directory.appendingPathComponent("source").path]
+        let paths = remote == nil ? urls.map(\.path) : [RemoteStaging(cache: cache.directory).input.path]
         perform("index", title: "Importing DICOM scans…", extra: ["paths": paths, "cacheDirectory": cache.directory.path,
                 "dcm2niixPath": converterLocation.path,
                 "outputDirectory": workspace.outputDirectory], remote: remote) { response in

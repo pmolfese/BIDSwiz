@@ -1,6 +1,7 @@
 // Developed by P. Molfese, National Institutes of Health (NIH).
 // A work of the US Government (17 U.S.C. § 105). International copyrights may apply.
 import Foundation
+import SwiftUI
 import Testing
 
 @Suite("XNAT source plug-in")
@@ -19,13 +20,15 @@ struct XNATTests {
         var requests: [URLRequest] = []
         var expireOnce = true
         var wrongSize = false
+        var mixedIDs = false
+        func useMixedIDs() { mixedIDs = true }
         var user = "researcher"
         var issuance: Result<String, XNATError> = .success(#"{"alias":"demo","secret":"test-secret","singleUse":false,"id":1}"#)
         func respondToIssue(_ result: Result<String, XNATError>) { issuance = result }
         func changeUser() { user = "other" }
         func corruptListing() { wrongSize = true }
 
-        func send(_ request: URLRequest, to file: URL?) async throws -> Data {
+        func send(_ request: URLRequest, to file: URL?, progress: XNATDownloadProgress?) async throws -> Data {
             requests.append(request)
             let url = try #require(request.url)
             #expect(url.host == "demo.example")
@@ -47,7 +50,11 @@ struct XNATTests {
             }
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
             #expect(request.value(forHTTPHeaderField: "Cookie") == "JSESSIONID=abc123456.route")
-            if request.httpMethod == "DELETE" { return Data() }
+            if request.httpMethod == "DELETE" {
+                #expect(url.path == "/xnat/data/JSESSION")
+                return Data()
+            }
+            #expect(request.httpMethod == "GET")
             if url.path == "/xnat/xapi/users/username" { return Data(user.utf8) }
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func param(_ name: String) -> String? { query.first { $0.name == name }?.value }
@@ -56,16 +63,82 @@ struct XNATTests {
             }
             switch url.path {
             case "/xnat/data/projects":
+                if mixedIDs {
+                    return try json([["id": "A"], ["ID": "sensitive/path"], ["name": "Private project"],
+                                     ["ID": "B", "id": "C"], ["ID": true], ["ID": "A"]])
+                }
                 if expireOnce { expireOnce = false; throw XNATError.signIn }
                 #expect(param("accessible") == "true")
                 let id = param("offset") == "0" ? "A" : "B"
                 return try json([["ID": id, "name": "Study " + id]], total: 2)
+            case "/xnat/data/projects/Bounded/experiments":
+                if param("insert_date") != nil {
+                    #expect(param("insert_date") == "12/01/2026-12/21/2026")
+                    return try json([["ID": "Late", "insert_date": "2026-12-20 17:25:00", "date": "2015-04-11"],
+                                     ["ID": "Next", "insert_date": "2026-12-21 00:00:00"]])
+                }
+                #expect(param("date") == "12/01/2026-12/20/2026")
+                if param("offset") == "0" {
+                    return try json([["ID": "First", "date": "2026-12-01"]], total: 2)
+                }
+                #expect(param("offset") == "1")
+                return try json([["ID": "Last", "date": "2026-12-20"]], total: 2)
+            case "/xnat/data/projects/Large/experiments", "/xnat/data/projects/Legacy/experiments":
+                #expect(param("limit") == "5000")
+                let window = try #require(XNATSearch(byScan: true).dateWindow([:]))
+                let recent = ["ID": "New", "date": window.end, "insert_date": window.end]
+                let late = ["ID": "Late", "date": "2001-01-01", "insert_date": window.end]
+                if let date = param("date") {
+                    #expect(date == window.parameter)
+                    #expect(param("offset") == "0")
+                    if url.path.contains("Legacy") { throw XNATError.response }
+                    // A server can ignore the date filter or return only a small first page.
+                    return try json([recent, late], total: 3)
+                }
+                if param("offset") == "0" { return try json([late, recent], total: 3) }
+                #expect(param("offset") == "2")
+                return try json([["ID": "Old", "date": "2000-01-01"]], total: 3)
             case "/xnat/data/projects/A/experiments":
+                if mixedIDs {
+                    return try json([["Id": "E1", "label": "Private label"], ["ID": "Private session"], ["ID": ".."]])
+                }
                 #expect(param("xsiType") == "xnat:mrSessionData")
+                #expect(param("scanner") == nil)
+                #expect(param("columns")?.contains("scanner") == true)
+                if param("columns")?.contains("fieldStrength") == true {
+                    #expect(param("columns") == "ID,label,subject_ID,date,insert_date,xsiType,project,scanner,fieldStrength,coil,session_type,modality")
+                    return try json([["ID": "E1", "fieldstrength": 3, "xnat:mrSessionData/coil": "Head 32",
+                                      "xnat:imageSessionData/session_type": "Research", "MODALITY": "MR", "operator": "ignored"],
+                                     ["ID": "E2"]])
+                }
                 return try json([["ID": "E1", "label": "MR001", "xsiType": "xnat:mrSessionData",
                                   "date": "2025-01-01", "insert_date": "2026-12-01 10:12:00", "subject_ID": "S1"],
                                  ["ID": "E2", "xsiType": "xnat:petSessionData"]])
-            case "/xnat/data/experiments/E1/scans": return try json([["ID": 1], ["ID": "2"]])
+            case "/xnat/data/experiments":
+                #expect(param("xsiType") == "xnat:mrSessionData")
+                if param("scanner") == "UNKNOWN" { return try json([["ID": "E3", "project": "B"]]) }
+                #expect(param("scanner") == "MR 3T & 1")
+                #expect(param("columns") == "ID,label,subject_ID,date,insert_date,xsiType,project,scanner")
+                #expect(param("format") == "json")
+                #expect(file == nil)
+                if param("offset") == "0" {
+                    return try json([["ID": "E1", "project": "A", "scanner": "MR 3T & 1", "label": "V1"],
+                                     ["ID": "E2", "project": "B", "scanner": "MR 3T & 10"],
+                                     ["ID": "E3", "project": "B"]], total: 6)
+                }
+                #expect(param("offset") == "3")
+                return try json([["ID": "E4", "project": "B", "scanner": "mr 3t & 1 ", "label": "V1"],
+                                 ["ID": "E1", "project": "A", "scanner": "MR 3T & 1"],
+                                 ["ID": "E5", "scanner": "MR 3T & 1", "xsiType": "xnat:petSessionData"]], total: 6)
+            case "/xnat/data/experiments/E1/scans":
+                if mixedIDs { return try json([["id": 1], ["ID": "Private/scan"]]) }
+                return try json([["ID": 1], ["ID": "2"]])
+            case "/xnat/data/experiments/E2/scans/1/resources/DICOM/files":
+                #expect(url.query == "format=json")
+                let names = (0..<1201).map { ["Name": "\($0).dcm"] }
+                return try JSONSerialization.data(withJSONObject: ["ResultSet": ["Result": names]])
+            case "/xnat/data/experiments/E2/scans/2/resources/DICOM/files":
+                return try json([["Name": "one.dcm"]], total: 2)
             case "/xnat/data/experiments/E1/scans/1/resources/DICOM/files",
                  "/xnat/data/experiments/E1/scans/2/resources/DICOM/files":
                 let number = url.path.contains("/scans/1/") ? 1 : 2
@@ -79,6 +152,7 @@ struct XNATTests {
                 }
                 if let file {
                     #expect(param("format") == "zip")
+                    progress?(1024, number == 1 ? 4096 : NSURLSessionTransferSizeUnknown)
                     try FileManager.default.copyItem(at: fixture.makeArchive(.zip), to: file)
                     return Data()
                 }
@@ -87,6 +161,326 @@ struct XNATTests {
             default: throw XNATError.response
             }
         }
+    }
+
+    @Test("Date filters request only the bounded listing and stop when all matching pages have arrived")
+    func boundedSessions() async throws {
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        _ = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let scope = XNATSearch(project: "Bounded")
+        #expect(scope.dateWindow([:])?.days == 30)
+        let added = try #require(scope.dateWindow([.added: .dates(from: "2026-12-01", through: "2026-12-20")]))
+        #expect(added.days == 20)
+        let byUpload = try await client.sessions(.project("Bounded"), window: added) { _ in }
+        #expect(byUpload.items.map(\.id) == ["Late"])
+        #expect(byUpload.coverage == added)
+        #expect(await http.requests.count == 3)
+        let scan = try #require(scope.dateWindow([.scanned: .values(["2026-12-20", "2026-12-01"])]))
+        let byScan = try await client.sessions(.project("Bounded"), window: scan) { _ in }
+        #expect(byScan.items.map(\.id) == ["First", "Last"])
+        #expect(byScan.coverage == scan)
+        #expect(await http.requests.count == 5)
+        #expect(!scan.covers(added))
+        #expect(scan.covers(scope.dateWindow([.scanned: .values(["2026-12-10"])])))
+        #expect(!scan.covers(nil))
+        #expect(scope.dateWindow([.added: .values(["", "2026-12-19"])]) == nil)
+        #expect(XNATSearch(days: 0).dateWindow([:]) == nil)
+        #expect(XNATSearch(days: 7).dateWindow([:])?.field == .added)
+        #expect(XNATSearch(days: 90, byScan: true).dateWindow([:])?.field == .scanned)
+    }
+
+    @Test("An ignored upload filter falls back to a complete listing including late uploads")
+    func uploadFallback() async throws {
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        _ = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let window = try #require(XNATDateWindow(field: .added, start: "2026-09-01", end: "2026-12-20"))
+        let result = try await client.sessions(.project("A"), window: window)
+        #expect(result.items.map(\.id) == ["E1"])
+        #expect(result.coverage == nil)
+        #expect(await http.requests.count == 4)
+    }
+
+    @Test("Large file manifests without a total are read once, while genuinely repeated pages are refused")
+    func fileManifest() async throws {
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        _ = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let files = try await client.rows(.dicomFiles(session: "E2", scan: "1"))
+        #expect(files.count == 1201)
+        #expect(files.last?["Name"] == "1200.dcm")
+        #expect(await http.requests.count == 3)
+        await #expect(throws: XNATError.repeatedPage) {
+            try await client.rows(.dicomFiles(session: "E2", scan: "2"))
+        }
+    }
+
+    @Test("Recent scans arrive before the full listing, with late uploads retained and smaller pages honored")
+    @MainActor func recentSessions() async throws {
+        let http = Server()
+        let root = try ArchiveFixture()
+        let log = XNATDiagnostics(directory: root.root.appendingPathComponent("Logs"))
+        let client = XNATConnection(base: server, transport: http, vault: Vault(), diagnostics: log)
+        _ = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        for project in ["Large", "Legacy"] {
+            var events: [String] = []
+            let result = try await client.sessions(.project(project)) { event in
+                switch event {
+                case .recent(let rows): events.append(rows.map(\.id).joined(separator: ","))
+                case .loading(let count, let total):
+                    #expect(total == 3)
+                    events.append(String(count))
+                }
+            }
+            #expect(events == (project == "Large" ? ["New", "2", "3"] : ["2", "3"]))
+            #expect(result.items.map(\.id) == ["Late", "New", "Old"])
+            let added = XNATColumnFilters().filtered(result.items, scope: .init(project: project), text: "")
+            #expect(added.map(\.id) == ["Late", "New"])
+        }
+        let report = try String(contentsOf: log.file, encoding: .utf8)
+        #expect(report.contains("sessions page=2 received=3 total=3 elapsedMs="))
+        #expect(report.contains("dateFilter=date days=30"))
+        #expect(!report.contains("Large") && !report.contains("Legacy") && !report.contains("Late"))
+    }
+
+    @Test("Invalid IDs are isolated when browsing, stop incomplete downloads and produce only redacted counts")
+    func listingDiagnostics() async throws {
+        let root = try ArchiveFixture()
+        let log = XNATDiagnostics(directory: root.root.appendingPathComponent("Logs"))
+        let http = Server()
+        await http.useMixedIDs()
+        let client = XNATConnection(base: server, transport: http, vault: Vault(), diagnostics: log)
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let projects = try await client.projects()
+        #expect(projects.items.map(\.id) == ["A"])
+        #expect(projects.skipped == 4)
+        let sessions = try await client.sessions(.project("A"))
+        #expect(sessions.items.map(\.id) == ["E1"])
+        #expect(sessions.skipped == 2)
+        let study = XNATStudy(site: site, session: try #require(sessions.items.first), connection: client)
+        let target = root.root.appendingPathComponent("session")
+        await #expect(throws: (any Error).self) {
+            try await study.download(into: target, progress: NativeProgress { _ in })
+        }
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(await http.requests.count == 5)
+        await #expect(throws: XNATError.blocked) { try await client.sessions(.project("sensitive/path")) }
+        #expect(await http.requests.count == 5)
+        let contents = try String(contentsOf: log.file, encoding: .utf8)
+        #expect(contents.contains("projects checked=6 alternateCase=1 rejected=4 missing=2 conflicting=1 punctuation=1"))
+        #expect(contents.contains("sessions checked=3 alternateCase=1 rejected=2 dotSegment=1 whitespace=1"))
+        #expect(contents.contains("scans checked=2 alternateCase=1 rejected=1 punctuation=1"))
+        #expect(contents.contains("sessions failed=blocked"))
+        for privateValue in ["Private", "sensitive", "researcher", "E1", "demo", token.secret, "abc123456", "https"] {
+            #expect(!contents.contains(privateValue))
+        }
+        let attributes = try FileManager.default.attributesOfItem(atPath: log.file.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test("Cross-project searches use paged scanner GETs, verify exact matches and deduplicate by accession")
+    func byScanner() async throws {
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        _ = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let rows = try await client.sessions(.scanner(" MR 3T & 1 ")).items
+        #expect(rows.map(\.id) == ["E1", "E4"])
+        #expect(rows.map(\.project) == ["A", "B"])
+        #expect(rows.allSatisfy { $0.matches("", since: "", byScanDate: false, scanner: "MR 3T & 1") })
+        for invalid in [" ", "*", "MR*"] {
+            await #expect(throws: (any Error).self) { try await client.sessions(.scanner(invalid)) }
+        }
+        #expect(await http.requests.count == 4)
+        await #expect(throws: (any Error).self) { try await client.sessions(.scanner("UNKNOWN")) }
+    }
+
+    @Test("Search criteria round-trip locally, roll forward by day and have one default per connection")
+    func savedSearches() throws {
+        let a = UUID(), b = UUID()
+        var library = XNATSearchLibrary()
+        let project = XNATSearch(project: "A")
+        let scanner = XNATSearch(scanner: "MRI01", days: 7, byScan: true)
+        #expect(project.query == .project("A"))
+        #expect(scanner.query == .scanner("MRI01"))
+        #expect(XNATSearch().query == nil)
+        #expect(XNATSearch(days: 0).since().isEmpty)
+        let day = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 1, day: 4, hour: 12)))
+        #expect(scanner.since(day) == "2025-12-29")
+        #expect(scanner.since(day.addingTimeInterval(86400)) == "2025-12-30")
+        let first = XNATSavedSearch(id: UUID(), siteID: a, name: "Study", filters: project, isDefault: true)
+        let second = XNATSavedSearch(id: UUID(), siteID: a, name: "Weekly", filters: scanner, isDefault: true)
+        library.save(first)
+        library.save(.init(id: UUID(), siteID: b, name: "Study", filters: project, isDefault: true))
+        library.save(second)
+        library = try JSONDecoder().decode(XNATSearchLibrary.self, from: JSONEncoder().encode(library))
+        #expect(library.searches(for: a).filter(\.isDefault).map(\.filters) == [scanner])
+        library.setDefault(first.id, for: a)
+        #expect(library.searches(for: a).filter(\.isDefault).map(\.filters) == [project])
+        library.remove(first.id)
+        #expect(library.searches(for: a).map(\.id) == [second.id])
+        library.forget(siteID: a)
+        #expect(library.searches(for: a).isEmpty)
+        #expect(library.searches(for: b).first?.isDefault == true)
+    }
+
+    @Test("Column filters combine values, independent dates, exact studies, scanner scope and text")
+    func filterColumns() {
+        let rows = [
+            XNATSession(id: "A1", label: "Study1", subject: "S1", added: "2001-02-03", scanned: "2001-01-01",
+                        project: "A", scanner: "MR1", details: [.coil: "Head"]),
+            XNATSession(id: "A2", label: "Study10", added: "2001-02-04", scanned: "2001-01-02", project: "A", scanner: "MR2"),
+            XNATSession(id: "B1", label: "Study1", added: "2001-02-04", scanned: "2001-01-03", project: "B", scanner: "MR1"),
+            XNATSession(id: "B2", label: "Study2", project: "B", scanner: "MR1")
+        ]
+        var rules: XNATColumnFilters = [:]
+        func ids(_ text: String = "", scanner: String = "") -> [String] {
+            rules.filtered(rows, scope: .init(scanner: scanner), text: text).map(\.id)
+        }
+        #expect(ids().isEmpty)
+        rules.setValue("2001-01-01", for: .scanned, included: true)
+        rules.setValue("2001-01-03", for: .scanned, included: true)
+        #expect(ids() == ["A1", "B1"])
+        rules[.scanned] = .dates(from: "2001-01-01", through: "2001-01-03")
+        #expect(ids() == ["A1", "A2", "B1"])
+        #expect(ids(scanner: "mr1") == ["A1", "B1"])
+        #expect(ids("S1") == ["A1"])
+        rules[.added] = .dates(from: "2001-02-04", through: "2001-02-04")
+        #expect(ids() == ["A2", "B1"])
+        rules[.added] = nil
+        rules[.project] = .values(["A"])
+        rules[.scanner] = .values(["MR1", "MR2"])
+        rules[.label] = .values(["Study1"])
+        #expect(ids() == ["A1"])
+        rules.setValue("Study1", for: .label, included: false)
+        #expect(rules[.label] == nil)
+        rules[.coil] = .values([""])
+        #expect(ids() == ["A2"])
+        rules[.scanned] = nil
+        #expect(ids().isEmpty)
+    }
+
+    @Test("Saved searches retain reusable filters and omit identifying column values on save and update")
+    func saveColumnFilters() throws {
+        let site = UUID(), id = UUID()
+        var library = XNATSearchLibrary()
+        let keep: XNATColumnFilters = [.project: .values(["A", "B"]), .scanner: .values(["MR1"]),
+                                      .scanned: .dates(from: "2026-01-04", through: "2026-02-10")]
+        var filters = keep
+        for key in [XNATColumn.label, .subject, .accession, .operatorName] {
+            filters[key] = .values(["private-\(key.rawValue)"])
+        }
+        library.save(.init(id: id, siteID: site, name: "Winter", filters: .init(scanner: "MR1"),
+                           isDefault: true, columnFilters: filters))
+        #expect(library.searches(for: site).first?.columnFilters == keep)
+        filters[.scanned] = .values(["2026-01-10", "2026-02-01"])
+        library.updateColumns(Data(), sortOrder: [.init(.project), .initial(.scanned)],
+                              filters: filters, for: id, siteID: site)
+        let data = try JSONEncoder().encode(library)
+        #expect(!String(decoding: data, as: UTF8.self).contains("private-"))
+        let restored = try JSONDecoder().decode(XNATSearchLibrary.self, from: data)
+        let item = try #require(restored.searches(for: site).first)
+        #expect(item.columnFilters == filters.savable)
+        #expect(item.sortOrder == [.init(.project), .initial(.scanned)])
+        #expect(item.isDefault)
+    }
+
+    @Test("Optional acquisition columns are requested explicitly and missing fields leave the session intact")
+    func optionalColumns() async throws {
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        _ = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let rows = try await client.sessions(.project("A"), fields: [.modality, .sessionType, .coil, .fieldStrength]).items
+        #expect(rows.map(\.id) == ["E1", "E2"])
+        #expect(rows.first?.details == [.fieldStrength: "3", .coil: "Head 32", .sessionType: "Research", .modality: "MR"])
+        #expect(rows.last?.details.isEmpty == true)
+        #expect(await http.requests.count == 3)
+    }
+
+    @Test("Session sorts use natural labels, numeric strengths, stable ties and missing values last")
+    func sortRows() {
+        let rows = [
+            XNATSession(id: "E10", label: "MR10", added: "2026-02-10", scanned: "2025-12-01",
+                        project: "B", details: [.fieldStrength: "1.5"], scans: ["1"]),
+            XNATSession(id: "E2", label: "MR2", added: "2026-01-01", scanned: "2026-01-01",
+                        project: "A", details: [.fieldStrength: "1.25"], scans: ["1", "2"]),
+            XNATSession(id: "E1", label: "MR2", project: "A")
+        ]
+        func ids(_ column: XNATColumn, _ order: SortOrder = .forward) -> [String] {
+            XNATSessionSort.sorted(rows, by: [.init(column, order: order)], selected: ["E10"]).map(\.id)
+        }
+        #expect(ids(.label) == ["E1", "E2", "E10"])
+        #expect(ids(.project, .reverse) == ["E10", "E1", "E2"])
+        #expect(ids(.accession, .reverse) == ["E10", "E2", "E1"])
+        #expect(ids(.added, .reverse) == ["E10", "E2", "E1"])
+        #expect(ids(.scanned, .reverse) == ["E2", "E10", "E1"])
+        #expect(ids(.fieldStrength) == ["E2", "E10", "E1"])
+        #expect(ids(.fieldStrength, .reverse) == ["E10", "E2", "E1"])
+        #expect(ids(.use) == ["E10", "E1", "E2"])
+        #expect(ids(.use, .reverse) == ["E1", "E2", "E10"])
+        #expect(ids(.scanCount, .reverse) == ["E2", "E10", "E1"])
+    }
+
+    @Test("Project groups use newest scans first before any label or accession tie breakers")
+    func multiColumnSort() {
+        let rows = [
+            XNATSession(id: "1", label: "A1", scanned: "2026-02-01", project: "A"),
+            XNATSession(id: "2", label: "B1", scanned: "2026-09-01", project: "B"),
+            XNATSession(id: "3", label: "A2", scanned: "2026-03-01", project: "A"),
+            XNATSession(id: "4", label: "A0", project: "A"),
+            XNATSession(id: "5", label: "A3", scanned: "2026-03-01", project: "A"),
+            XNATSession(id: "6", label: "B2", scanned: "2026-11-01", project: "B")
+        ]
+        func ids(_ keys: [XNATSessionSort]) -> [String] {
+            XNATSessionSort.sorted(rows, by: keys, selected: ["5"]).map(\.id)
+        }
+        let byProject = [XNATSessionSort(.project)]
+        let keys = byProject.applyingHeaderSort(byProject + [.init(.scanned)])
+        #expect(keys == [.init(.project), .init(.scanned, order: .reverse)])
+        #expect(ids(keys) == ["3", "5", "1", "4", "6", "2"])
+        #expect(ids(keys.applyingHeaderSort([keys[0], .init(.scanned)])) == ["1", "3", "5", "4", "2", "6"])
+        #expect(ids(keys.applyingHeaderSort([.init(.project, order: .reverse), keys[1]])) == ["6", "2", "3", "5", "1", "4"])
+        #expect(ids(keys.applyingHeaderSort(keys + [.init(.use)])) == ["5", "3", "1", "4", "6", "2"])
+        #expect(keys.applyingHeaderSort([.init(.added)] + keys) == [XNATSessionSort(.added, order: .reverse)])
+    }
+
+    @Test("Existing searches and identical filters can have independent column layouts and sorts")
+    func searchColumns() throws {
+        typealias Layout = TableColumnCustomization<XNATSession>
+        let site = UUID(), other = UUID(), oldID = UUID()
+        let legacy = """
+        {"entries":[{"id":"\(oldID)","siteID":"\(site)","name":"Existing","isDefault":true,
+        "filters":{"project":"A","scanner":"","days":30,"byScan":false}}]}
+        """
+        let decoder = JSONDecoder(), encoder = JSONEncoder()
+        var library = try decoder.decode(XNATSearchLibrary.self, from: Data(legacy.utf8))
+        let original = try #require(library.searches(for: site).first)
+        #expect(original.columnLayout == nil)
+        #expect(original.columnFilters == nil)
+        #expect(original.sort == nil)
+        var layout = Layout()
+        layout[visibility: "scanner"] = .hidden
+        layout[visibility: "coil"] = .visible
+        let custom = XNATSavedSearch(id: UUID(), siteID: site, name: "Coils", filters: original.filters,
+                                    isDefault: false, columnLayout: try encoder.encode(layout), sort: XNATSessionSort(.coil))
+        library.save(custom)
+        layout[visibility: "coil"] = .hidden
+        let updated = try encoder.encode(layout)
+        let sort = [XNATSessionSort(.project), XNATSessionSort(.scanned, order: .reverse)]
+        library.updateColumns(updated, sortOrder: sort, filters: [:], for: oldID, siteID: other)
+        #expect(library.searches(for: site).first(where: \.isDefault)?.columnLayout == nil)
+        #expect(library.searches(for: site).first(where: \.isDefault)?.sort == nil)
+        library.updateColumns(updated, sortOrder: sort, filters: [:], for: oldID, siteID: site)
+        let restored = try decoder.decode(XNATSearchLibrary.self, from: encoder.encode(library)).searches(for: site)
+        let first = try #require(restored.first { $0.isDefault })
+        let second = try #require(restored.first { $0.id == custom.id })
+        #expect(first.id == oldID && first.name == original.name && first.filters == original.filters)
+        #expect(first.sortOrder == sort)
+        #expect(second.sortOrder == [XNATSessionSort(.coil)])
+        #expect(try decoder.decode(Layout.self, from: #require(first.columnLayout))[visibility: "coil"] == .hidden)
+        let secondLayout = try decoder.decode(Layout.self, from: #require(second.columnLayout))
+        #expect(secondLayout[visibility: "coil"] == .visible)
+        #expect(secondLayout[visibility: "scanner"] == .hidden)
     }
 
     @Test("Password sign-in exchanges credentials once. Only the alias is used to reconnect.")
@@ -101,7 +495,7 @@ struct XNATTests {
         let preferences = String(decoding: try JSONEncoder().encode(site), as: UTF8.self)
         #expect(!preferences.contains("pa:ss") && !preferences.contains(token.secret))
         let relaunched = XNATConnection(base: server, saved: site, transport: http, vault: vault)
-        let projects = try await relaunched.projects()
+        let projects = try await relaunched.projects().items
         #expect(projects.count == 2)
         let requests = await http.requests
         #expect(requests.filter { $0.url?.lastPathComponent == "issue" }.count == 1)
@@ -157,13 +551,15 @@ struct XNATTests {
         let encoded = try JSONEncoder().encode(site)
         #expect(!String(decoding: encoded, as: UTF8.self).contains(token.secret))
         let relaunched = XNATConnection(base: server, saved: site, transport: http, vault: vault)
-        let projects = try await relaunched.projects()
+        let projects = try await relaunched.projects().items
         #expect(projects.map(\.id) == ["A", "B"])
         let attempts = await http.requests.filter { $0.httpMethod == "POST" }
         #expect(attempts.count == 4)
-        let sessions = try await relaunched.sessions(project: "A")
+        let sessions = try await relaunched.sessions(.project("A")).items
         #expect(sessions.count == 1)
         let row = try #require(sessions.first)
+        #expect(row.project == "A" && row.scanner.isEmpty)
+        #expect(!row.matches("", since: "", byScanDate: false, scanner: "MR01"))
         #expect(row.matches("s1", since: "2026-11-01", byScanDate: false))
         #expect(!row.matches("", since: "2026-11-01", byScanDate: true))
         await http.changeUser()
@@ -182,8 +578,16 @@ struct XNATTests {
         let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "Demo"), connection: client)
         let root = try ArchiveFixture()
         let quiet = NativeProgress { _ in }
-        let target = root.root.appendingPathComponent("session")
-        try await study.download(into: target, progress: quiet)
+        let staging = RemoteStaging(cache: root.root)
+        let target = staging.input
+        var updates: [JobProgress] = []
+        try await study.download(into: target, progress: NativeProgress { updates.append($0) })
+        let known = try #require(updates.first { $0.stage == "Downloading scan 1 of 2" })
+        #expect(known.converterFraction == 0.25)
+        let unknown = try #require(updates.first { $0.stage == "Downloading scan 2 of 2" })
+        #expect(unknown.converterFraction == nil && unknown.fraction == nil)
+        #expect(unknown.detail.contains("received"))
+        #expect(updates.filter { $0.stage.hasPrefix("Requesting scan") }.allSatisfy { $0.fraction == nil })
         let transfers = await http.requests.filter { $0.url?.query == "format=zip" }
         #expect(transfers.count == 2)
         #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).sorted() == ["scan-0", "scan-1"])
@@ -194,6 +598,8 @@ struct XNATTests {
             #expect(workspace.studies.count == 1)
             #expect(workspace.series.count == 2)
         }
+        staging.remove()
+        #expect(!FileManager.default.fileExists(atPath: staging.root.path))
         await http.corruptListing()
         let incomplete = root.root.appendingPathComponent("incomplete")
         await #expect(throws: XNATError.changed) { try await study.download(into: incomplete, progress: quiet) }
@@ -213,6 +619,40 @@ struct XNATTests {
             let names = try FileManager.default.contentsOfDirectory(atPath: anat.path)
             #expect(names.contains { $0.hasPrefix("sub-007_ses-02") && $0.hasSuffix("_T1w.nii.gz") })
         }
+    }
+
+    @Test("Kept ZIPs survive staging cleanup, exclude incomplete sessions and use private unique folders")
+    func retainedZIPs() async throws {
+        let root = try ArchiveFixture()
+        let http = Server()
+        let log = XNATDiagnostics(directory: root.root.appendingPathComponent("Logs"))
+        let client = XNATConnection(base: server, transport: http, vault: Vault(), diagnostics: log)
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let folder = root.root.appendingPathComponent("Downloads/BIDSwiz", isDirectory: true)
+        #expect(XNATDownloads.directory("").path == URL.downloadsDirectory.appendingPathComponent("BIDSwiz").path)
+        #expect(XNATDownloads.directory(folder.path) == folder)
+        let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "PrivateName"),
+                              connection: client, keepZIPsIn: folder)
+        let staging = RemoteStaging(cache: root.root)
+        let fm = FileManager.default
+        let quiet = NativeProgress { _ in }
+        for _ in 0..<2 {
+            try await study.download(into: staging.input, progress: quiet)
+            staging.remove()
+        }
+        await http.corruptListing()
+        await #expect(throws: XNATError.changed) { try await study.download(into: staging.input, progress: quiet) }
+        #expect(try fm.contentsOfDirectory(atPath: staging.root.path).isEmpty)
+        let sessions = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        #expect(sessions.count == 2)
+        for session in sessions {
+            #expect(session.lastPathComponent.hasPrefix("XNAT-") && !session.lastPathComponent.contains("PrivateName"))
+            #expect(try fm.attributesOfItem(atPath: session.path)[.posixPermissions] as? Int == 0o700)
+            #expect(try fm.contentsOfDirectory(atPath: session.path).sorted() == ["scan-001.zip", "scan-002.zip"])
+        }
+        let report = try String(contentsOf: log.file, encoding: .utf8)
+        #expect(report.contains("download scan=2/2 zipBytes=") && report.contains("elapsedMs="))
+        #expect(!report.contains("PrivateName") && !report.contains(folder.path))
     }
 
     @Test("Catalogs retain exact DICOM scan subsets and never supply credentials or destinations")
