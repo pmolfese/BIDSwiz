@@ -4,11 +4,11 @@
 
 # BIDSwiz
 
-Turn MRI DICOMs into a BIDS dataset you can inspect before writing to your study directory. Drop a local scan session into BIDSwiz or [import from XNAT](#import-from-xnat) in the development build. Check what each series will be called and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
+Turn MRI DICOMs into a BIDS dataset you can inspect before writing to your study directory. Drop a local scan session into BIDSwiz or [import from XNAT](#import-from-xnat). Check what each series will be called and save the rules for the next participant. If your lab already uses **dcm2bids** or **HeuDiConv**, you can take those rules with you.
 
-**[Download BIDSwiz v0.2.0 for macOS (ZIP)](https://github.com/pmolfese/BIDSwiz/releases/download/v0.2.0/BIDSwiz_020.zip)** · [All releases and release notes](https://github.com/pmolfese/BIDSwiz/releases)
+**[Download BIDSwiz v0.3.0 for macOS (ZIP)](https://github.com/pmolfese/BIDSwiz/releases/download/v0.3.0/BIDSwiz_030.zip)** · [All releases and release notes](https://github.com/pmolfese/BIDSwiz/releases)
 
-**Illustrated manual** · Open [docs/index.html](docs/index.html) in a browser from a local checkout. The guide follows one session from import through BIDS export and batch conversion. It also documents the development build’s XNAT features.
+**Illustrated manual** · Open [docs/index.html](docs/index.html) in a browser from a local checkout. The guide follows one session from import through BIDS export and batch conversion. It also documents XNAT browsing, search, and import.
 
 ![Review series with an arrow from the reverse-blip fieldmap to the resting-state run and a shared task label for its three echoes](docs/images/review.png)
 
@@ -21,7 +21,7 @@ You’ll need **macOS 14 or later** and a local installation of **dcm2niix** for
 In BIDSwiz 0.2.0 and later, choose **BIDSwiz → Check for Updates…** to check GitHub for a newer release. Choose **Open Release Page** to download it.
 To check each time BIDSwiz opens, turn on launch checks in **Settings → General**. Launch checks show an alert only when a newer release is available.
 
-In the development build, press **⌘,** to open Settings. Choose **General** or **Saved Protocols** in the sidebar, or select **XNAT** or **Defacer** under **Plug-ins**. Settings remembers the last pane you opened.
+Press **⌘,** to open Settings. Choose **General** or **Saved Protocols** in the sidebar, or select **XNAT** or **Defacer** under **Plug-ins**. Settings remembers the last pane you opened.
 
 Drop a DICOM folder into **Import**. BIDSwiz looks for `dcm2niix` on the app’s PATH, then in the usual Homebrew locations. If neither search finds it, BIDSwiz looks for AFNI’s `dcm2niix_afni` on the app’s PATH. If you keep the converter elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 
@@ -38,13 +38,13 @@ open .build/BIDSwiz.app
 
 ## Deface T1w images on export
 
-In the [development build](#build-from-source), turn on **Settings → Plug-ins → Defacer → Deface T1w images on export**. This experimental option applies to included `anat/T1w` images in local and XNAT conversions and batches. It runs in Swift on your Mac. The default is off.
+To enable defacing, turn on **Settings → Plug-ins → Defacer → Deface T1w images on export**. This experimental option applies to included `anat/T1w` images in local and XNAT conversions and batches. It runs in Swift on your Mac. The default is off.
 
 **Keep `sourcedata/pre-deface/` private.** The usual `anat/` path contains the defaced image. The same dataset also contains the unmodified image, scanner JSON and review PNGs under `sourcedata/pre-deface/`. Exclude that folder from any shared copy. [Review each result](docs/workflow-reference.md#defacer) for residual facial features and brain tissue loss, and check the metadata separately.
 
 ## Import from XNAT
 
-The [development build](#build-from-source) includes XNAT as a source in **Import** and **Batch**. Browse the MR sessions you can access, choose the ones you need and send them straight to the same review workflow as local files.
+BIDSwiz includes XNAT as a source in **Import** and **Batch**. Browse the MR sessions you can access, choose the ones you need and send them straight to the same review workflow as local files.
 
 ![XNAT session browser with a scanner search across projects and filters on Project and Scanned](docs/images/xnat-header-filters.png)
 
