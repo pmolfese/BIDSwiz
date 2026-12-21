@@ -170,6 +170,7 @@ struct AssociationManager: View {
 }
 
 struct OutputView: View {
+    @AppStorage(Defacer.preferenceKey) private var defaceT1w = false
     @ObservedObject var store: AppStore
     var body: some View {
         ScrollView {
@@ -225,6 +226,14 @@ struct OutputView: View {
                 }
                 Divider()
                 HStack { Text("Planned NIfTI files").font(.title3.bold()); Spacer(); Text("\(store.includedCount) included · \(store.excludedCount) excluded").foregroundStyle(.secondary) }
+                let t1Count = store.assessments.filter { $0.status == "Included" && Defacer.applies(to: $0.output) }.count
+                if t1Count > 0 {
+                    if defaceT1w {
+                        Label("Defacer is on for all included T1w images (\(t1Count)). Review the PNGs and exclude sourcedata/pre-deface/ before sharing.", systemImage: "lock.fill")
+                    } else {
+                        Text("Defacer is off. Enable it in Settings → Plug-ins to remove facial features from T1w images.").foregroundStyle(.secondary)
+                    }
+                }
                 Text("Repeated assignments receive unused run numbers automatically. Each image also receives a JSON sidecar; DWI retains bval/bvec files. Actual converter outputs are checked before publication. New participants are added to participants.tsv.").font(.caption).foregroundStyle(.secondary)
                 ForEach(store.assessments.filter { $0.status != "Excluded" }) { record in
                     let series = store.workspace.series.first { $0.id == record.id }
@@ -243,10 +252,17 @@ struct OutputView: View {
                 }
                 if store.reviewCount > 0 { Text("Resolve or exclude \(store.reviewCount) series in Review before conversion.").foregroundStyle(.orange) }
                 GroupBox("First-build checks") {
-                    Text("BIDS naming and selected MRI metadata are checked here. The full BIDS validator is not run, events files are not generated, and images are not defaced. dcm2niix anonymizes its sidecars, but this app does not guarantee complete de-identification.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                    Text("BIDS naming and selected MRI metadata are checked here. BIDSwiz does not run the full BIDS validator or generate events files. dcm2niix anonymizes its sidecars, but this app does not guarantee complete de-identification.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
                 if let report = store.conversionReport {
-                    Button("Reveal conversion report") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: report)]) }
+                    HStack {
+                        Button("Reveal conversion report") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: report)]) }
+                        if !store.defacerPreviews.isEmpty {
+                            Button("Reveal private Defacer previews") {
+                                NSWorkspace.shared.activateFileViewerSelecting(store.defacerPreviews)
+                            }
+                        }
+                    }
                 }
             }.padding(30)
         }.textFieldStyle(.roundedBorder)

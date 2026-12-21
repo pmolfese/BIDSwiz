@@ -40,7 +40,8 @@ enum Engine {
             return try NativeConfiguration.load(JSONSerialization.data(withJSONObject: value))
         case "convert":
             let cache = (request["cacheDirectory"] as? String).map { URL(fileURLWithPath: $0, isDirectory: true) }
-            return try NativeConversion.convert(workspace: decode("workspace"), config: decode("config"), cache: cache, progress: progress)
+            return try NativeConversion.convert(workspace: decode("workspace"), config: decode("config"), cache: cache,
+                                                defaceT1w: request["defaceT1w"] as? Bool ?? false, progress: progress)
         default: throw engineError("Unknown engine command.")
         }
     }

@@ -44,6 +44,48 @@ import SwiftUI
         precondition(FileManager.default.fileExists(atPath: image.path))
     }
 
+    @MainActor static func checkSettingsSidebar(window: NSWindow) async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("plugins", forKey: SettingsTab.preferenceKey)
+        defaults.set("defacer", forKey: SettingsTab.pluginKey)
+        NSApp.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        let host = NSHostingView(rootView: AppSettingsView().defaultAppStorage(defaults))
+        window.contentView = host
+        defer { window.contentView = nil }
+        try await Task.sleep(for: .milliseconds(300))
+        func controls(_ node: AnyObject, depth: Int = 0) -> [AnyObject] {
+            guard depth < 10 else { return [] }
+            return [node] + (node.accessibilityChildren?() ?? []).flatMap { controls($0 as AnyObject, depth: depth + 1) }
+        }
+        func press(_ title: String) async throws {
+            let nodes = controls(host)
+            guard let item = nodes.first(where: { label($0) == title && $0.accessibilityRole?() != .staticText }) else {
+                fatalError("Missing \(title) in \(nodes.map(label))")
+            }
+            _ = item.accessibilityPerformPress?()
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        precondition(!defaults.bool(forKey: Defacer.preferenceKey))
+        try await press("Deface T1w images on export")
+        precondition(defaults.bool(forKey: Defacer.preferenceKey))
+        try await press("Saved Protocols")
+        precondition(defaults.string(forKey: SettingsTab.preferenceKey) == "protocols")
+        try await press("General")
+        precondition(defaults.string(forKey: SettingsTab.preferenceKey) == "general")
+        try await press("XNAT")
+        precondition(defaults.string(forKey: SettingsTab.preferenceKey) == "plugins")
+        precondition(defaults.string(forKey: SettingsTab.pluginKey) == "xnat")
+        try await press("Defacer")
+        precondition(defaults.string(forKey: SettingsTab.pluginKey) == "defacer")
+        precondition(defaults.bool(forKey: Defacer.preferenceKey))
+        defaults.set("xnat", forKey: SettingsTab.pluginKey)
+        try await Task.sleep(for: .milliseconds(250))
+        precondition(controls(host).contains { label($0) == "Add server…" })
+        print("Passed sidebar navigation, saved selection, Defacer switch and XNAT shortcut checks.")
+    }
+
     @MainActor static func checkXNATSignIn(window: NSWindow) async throws {
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -57,20 +99,15 @@ import SwiftUI
         let host = NSHostingView(rootView: XNATPreferences(settings: settings).padding())
         window.contentView = host
         defer { window.contentView = nil }
-        func findList(_ view: NSView) -> NSTableView? {
-            (view as? NSTableView) ?? view.subviews.compactMap(findList).first
-        }
         func fields(in view: NSView) -> [NSTextField] {
             if let field = view as? NSTextField, field.isBezeled { return [field] }
             return view.subviews.flatMap { fields(in: $0) }
         }
         try await Task.sleep(for: .milliseconds(350))
-        let list = findList(host)!
         func check(_ title: String, site: XNATSite?) async throws {
-            let source: NSView
+            let source: AnyObject
             if let site {
-                let row = settings.sites.firstIndex(of: site)!
-                source = list.view(atColumn: 0, row: row, makeIfNecessary: true)!
+                source = elements(host).first { $0.accessibilityRole?() == .group && label($0) == site.name }!
             } else { source = host }
             _ = button(title, in: source).accessibilityPerformPress?()
             try await Task.sleep(for: .milliseconds(450))
@@ -695,6 +732,7 @@ import SwiftUI
             try! await checkXNATHeaderFilters(window: window)
             try! await checkCollapsedEchoPreviews(window: window)
             try! await checkXNATScans(window: window)
+            try! await checkSettingsSidebar(window: window)
             try! await checkXNATSignIn(window: window)
             await checkAssociationViewer(window: window)
             let naming = AppStore()

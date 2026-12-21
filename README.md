@@ -19,7 +19,9 @@ Turn MRI DICOMs into a BIDS dataset you can inspect before writing to your study
 You’ll need **macOS 14 or later** and a local installation of **dcm2niix** for DICOM conversion. Unzip the download and open BIDSwiz.
 
 In BIDSwiz 0.2.0 and later, choose **BIDSwiz → Check for Updates…** to check GitHub for a newer release. Choose **Open Release Page** to download it.
-To check each time BIDSwiz opens, enable **Automatically check for updates on launch** in **Settings → General**. Launch checks show an alert only when a newer release is available.
+To check each time BIDSwiz opens, turn on launch checks in **Settings → General**. Launch checks show an alert only when a newer release is available.
+
+In the development build, press **⌘,** to open Settings. Choose **General** or **Saved Protocols** in the sidebar, or select **XNAT** or **Defacer** under **Plug-ins**. Settings remembers the last pane you opened.
 
 Drop a DICOM folder into **Import**. BIDSwiz looks for `dcm2niix` on the app’s PATH, then in the usual Homebrew locations. If neither search finds it, BIDSwiz looks for AFNI’s `dcm2niix_afni` on the app’s PATH. If you keep the converter elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 
@@ -34,13 +36,19 @@ cd BIDSwiz
 open .build/BIDSwiz.app
 ```
 
+## Deface T1w images on export
+
+In the [development build](#build-from-source), turn on **Settings → Plug-ins → Defacer → Deface T1w images on export**. This experimental option applies to included `anat/T1w` images in local and XNAT conversions and batches. It runs in Swift on your Mac. The default is off.
+
+**Keep `sourcedata/pre-deface/` private.** The usual `anat/` path contains the defaced image. The same dataset also contains the unmodified image, scanner JSON and review PNGs under `sourcedata/pre-deface/`. Exclude that folder from any shared copy. [Review each result](docs/workflow-reference.md#defacer) for residual facial features and brain tissue loss, and check the metadata separately.
+
 ## Import from XNAT
 
 The [development build](#build-from-source) includes XNAT as a source in **Import** and **Batch**. Browse the MR sessions you can access, choose the ones you need and send them straight to the same review workflow as local files.
 
 ![XNAT session browser with a scanner search across projects and filters on Project and Scanned](docs/images/xnat-header-filters.png)
 
-1. **Connect once.** In **Settings → Plug-ins → Add server…**, enter the HTTPS address and your XNAT credentials. BIDSwiz uses the password once to request an alias token. You can also supply a token directly. **Keep me signed in on this Mac** stores the token in Keychain. The [read-only shield](docs/workflow-reference.md#read-only-access) means BIDSwiz blocks uploads, edits and deletion of study data.
+1. **Connect once.** In **Settings → Plug-ins → XNAT → Add server…**, enter the HTTPS address and your XNAT credentials. BIDSwiz uses the password once to request an alias token. You can also supply a token directly. **Keep me signed in on this Mac** stores the token in Keychain. The [read-only shield](docs/workflow-reference.md#read-only-access) means BIDSwiz blocks uploads, edits and deletion of study data.
 2. **Find recent sessions.** Choose **Import → XNAT** and pick a project, or search **All projects** by exact scanner ID. The default search requests the last 30 days by **Date added**, so a scan acquired last month and uploaded today still appears. Choose **Scan date** to search by acquisition instead.
 3. **Arrange the results.** Choose **Columns** to show fields such as coil and field strength. Drag headers to rearrange them. Click **Project**, then Option-click **Scanned** for the [newest scans within each project](docs/images/xnat-sort.png). Use a funnel to filter a column, hover to check the filter and right-click to clear it.
 4. **Save your view.** Use **Save search…** to remember the scope, reusable filters, column layout and each sort field’s priority and direction. Make a search the default for that account to open it with fresh results each time.

@@ -32,7 +32,7 @@ For slow listings, look for `recent` (the preview) and `sessions` (the search). 
 
 ### Connect and import
 
-1. Open **BIDSwiz → Settings → Plug-ins → Add server…**. Enter the full HTTPS address including the site path, such as `https://imaging.example.org/xnat`. The display name is optional. Verify the address before entering credentials. BIDSwiz declines HTTP redirects and uses the system's certificate checks.
+1. Open **BIDSwiz → Settings → Plug-ins → XNAT → Add server…**. Enter the full HTTPS address including the site path, such as `https://imaging.example.org/xnat`. The display name is optional. Verify the address before entering credentials. BIDSwiz declines HTTP redirects and uses the system's certificate checks.
 2. With **Password** selected, enter your XNAT username and password. BIDSwiz uses the password once to [request an alias token](https://wiki.xnat.org/xnat-api/user-alias-token-api) and never saves the password. If your site requires browser sign-in, use **Manage Alias Tokens** on the XNAT website to [create an alias and secret](https://wiki.xnat.org/documentation/generating-an-alias-token-for-scripted-authenticat), then choose **Alias token** in BIDSwiz. Both methods require your site to support aliases.
 3. Optionally check **Keep me signed in on this Mac**, then click **Sign in**. BIDSwiz saves the server name, address and account name in app preferences. It keeps the alias and secret in memory unless you opt into local Keychain storage. A token marked single-use works for the current session only. [Site settings](https://wiki.xnat.org/documentation/admin-ui-security-settings) control expiration. When your token expires, choose **Update sign-in…** and enter your password again or supply a fresh token for the same account. **Sign out** clears the local token and attempts to end the session. You can revoke tokens on the XNAT website.
 4. Switch **Import → Local files** to **XNAT**, pick the server and project, and select MR sessions. The default filter covers the last 30 days by date added. Switch to **Scan date** or **All dates** to find older or undated records. Check the selection count when filtering. Hidden selections remain included. Changing projects or refreshing starts a new selection.
@@ -53,7 +53,7 @@ Check the session for all its scans, or select individual scan rows. A mixed che
 
 **Download progress.** The progress bar tracks the current scan. While XNAT prepares the ZIP, BIDSwiz shows which scan it requested. As data arrives, it shows the bytes received. A percentage appears only when the server reports the ZIP size. Extraction, file verification and conversion have their own status messages.
 
-**Keeping originals.** By default, BIDSwiz removes the temporary ZIPs and extracted DICOMs under `~/Library/Caches/BIDSwiz/Imports` when conversion finishes or stops. To save the original ZIPs, turn on **Settings → Plug-ins → Keep DICOM ZIPs after conversion** before starting a download or adding studies to Batch. Choose **Open** to see the folder, **Choose…** to change it, or **Reset** to use `~/Downloads/BIDSwiz`. BIDSwiz creates the folder if needed. Each verified session gets a separate dated folder with one numbered ZIP per scan. These copies remain even if later conversion fails or you turn the option off. DICOMs can contain identifying information. Choose a location approved for your data and remove saved copies when you no longer need them.
+**Keeping originals.** By default, BIDSwiz removes the temporary ZIPs and extracted DICOMs under `~/Library/Caches/BIDSwiz/Imports` when conversion finishes or stops. To save the original ZIPs, turn on **Settings → Plug-ins → XNAT → Keep DICOM ZIPs after conversion** before starting a download or adding studies to Batch. Choose **Open** to see the folder, **Choose…** to change it, or **Reset** to use `~/Downloads/BIDSwiz`. BIDSwiz creates the folder if needed. Each verified session gets a separate dated folder with one numbered ZIP per scan. These copies remain even if later conversion fails or you turn the option off. DICOMs can contain identifying information. Choose a location approved for your data and remove saved copies when you no longer need them.
 
 The app retries a transient ZIP download once. **Cancel import** or **Stop batch** cancels active work. A failed or cancelled session loses its temporary files. Start that session again to retry. If Batch pauses for sign-in, update the account in Settings and click **Run batch** again. Completed rows are skipped. The queue lives in memory for this launch. Converted previews follow the usual import cache lifecycle.
 
@@ -237,10 +237,38 @@ The older `docs/rest-protocol.example.bidswiz.json` remains a design proposal, n
 
 - Review the assignments of split outputs such as echoes or complex components individually. Volume counts come from the converted NIfTI headers.
 - B0 associations only. SBRef pairing, multipart DWI, events import, interactive conversion cancellation, and saved review workspaces are not implemented yet. Closing the app loses current review decisions; save the reusable configuration before closing.
-- MRI datatype/suffix options are deliberately limited in the editor. Conversion writes `.nii.gz` (or `.nii` if returned by the converter), JSON and DWI bval/bvec files. It checks selected required MRI metadata but **does not run the full BIDS validator**. Task events and defacing require separate tools.
+- MRI datatype/suffix options are deliberately limited in the editor. Conversion writes `.nii.gz` (or `.nii` if returned by the converter), JSON and DWI bval/bvec files. It checks selected required MRI metadata but **does not run the full BIDS validator**. Task events require a separate tool. Optional [Defacer](#defacer) processing covers only T1w images.
 - Export stages included images for publication. Conversion failures do not publish partial scan output; publication refuses collisions and rolls back files created by that attempt. A crash/power loss during publication is not a transactional guarantee. Conversion reports live under `code/bidswiz/` and include the configuration, output names, and excluded-series count. Bulk import warnings appear in the import report.
 - Everything runs locally. dcm2niix is invoked with anonymized JSON enabled, but complete de-identification is not guaranteed. Source paths, DICOM identifiers and local metadata are present in memory and archive caches. Review caches live under `~/Library/Caches/BIDSwiz/Imports`. BIDSwiz releases a review cache when its import is replaced. Export stages files in a hidden `.bidswiz-staging-<UUID>` folder inside the selected output directory and removes it after export. A normal quit stops an active import and lets an active export finish before cleanup. After a crash or Force Quit, the temporary files remain available for inspection through the next launch. On a clean quit with no other BIDSwiz instance running, the app clears leftover import caches and any export staging they record. If an output volume is offline, a small receipt remains for a later clean quit.
 - Archives reject traversal, links, special files, and more than 100 GiB / 300,000 entries. Archives inside archives are not recursively expanded.
 
 See the [design history](product-plan.md). The implementation boundaries above describe what can be tested now.
 
+
+## Defacer
+
+Enable **Settings → Plug-ins → Defacer → Deface T1w images on export** before starting an export or batch. This Mac remembers the switch. Each job reads it once at the start. The setting stays out of saved protocols and exported heuristics. It covers every included `anat/T1w` assignment, including separate runs and echoes, from disk or XNAT. It does not process other anatomical contrasts, import previews or previously exported images.
+
+BIDSwiz follows the [BIDS curation example](https://bids-specification.readthedocs.io/en/v1.11.2/derivatives/introduction.html). For a scan called `sub-01_T1w.nii.gz`, the relevant files are
+
+```text
+sub-01/anat/sub-01_T1w.nii.gz
+sub-01/anat/sub-01_T1w.json
+sourcedata/pre-deface/sub-01/anat/sub-01_T1w.nii.gz
+sourcedata/pre-deface/sub-01/anat/sub-01_T1w.json
+sourcedata/pre-deface/sub-01/anat/sub-01_T1w.nii.gz.vol-1.png
+```
+
+**Do not share the entire output folder.** Only the first image is defaced. The private folder includes the original dcm2niix files and previews that show the face. Exclude it from any shared copy. Review sidecars, other images and identifying metadata separately.
+
+After a single export, choose **Reveal private Defacer previews** in Output. Open the PNG for each volume. The top row highlights the removal region on the original. The lower row shows the result. Check the full NIfTI in a viewer for remaining facial features, alignment errors and accidental brain removal. The report under `code/bidswiz/` lists the file paths, volume number, registration correlation and number of nonzero voxels removed. A good correlation alone cannot establish privacy or anatomical accuracy.
+
+### Implementation and limitations
+
+The [AFNI tutorial](https://afni.nimh.nih.gov/pub/dist/doc/htmldoc/tutorials/refacer/refacer_run.html) demonstrates `afni_refacer2`, a tcsh script. Its deface mode uses `3dUnifize -GM` and weighted `3dAllineate` registration to a skull-on MNI152 template. It inverts the matrix, transfers the shell by nearest neighbor, cleans isolated voxels, and zeros the face region in the original data. AFNI also offers optional header cleanup, refacing modes and QC images.
+
+BIDSwiz adapts AFNIKit’s Swift registration for a nine-parameter affine fit with translation, rotation and independent scaling. A global correlation search initializes weighted local Pearson matching. For registration only, it estimates local white matter intensity from the 70th–80th percentile band in 18.3 mm neighborhoods and adjusts gray matter contrast. This approximates AFNI’s normalization with a coarser gain map and simpler background threshold. The search uses intensity centroids and a limited set of starting positions. It omits AFNI’s source automask and full multi-start optimization. It maps the corrected 2.1 shell directly onto each volume without AFNI’s isolated-voxel cleanup. The export keeps the original grid, strips NIfTI text and extensions, and preserves unmasked voxel bytes when the intensity intercept is zero. A nonzero intercept requires scaled Float32 output to represent zero consistently.
+
+This experimental method targets whole-head human T1w scans. Cropping, unusual contrast, motion and atypical anatomy can cause errors. BIDSwiz checks alignment on a separate grid using a 3 mm Gaussian filter on both the template and the registered samples. This filter affects only the quality check. The fit needs at least 90% coverage of the weighted template sample locations, an overall correlation of at least 0.45 and positive correlation in each of eight regions. BIDSwiz stops the current export or batch row if geometry is missing, alignment is weak or the amount of removed signal is implausible. These checks are heuristics. Inspect all results before use.
+
+Maintainers can regenerate the bundled data with `python3 scripts/extract-defacer.py ~/abin` using AFNI’s MNI152 SSW and 2.1 shell files. The script applies the July 6, 2026 coverage correction from AFNI’s `adjunct_refacer_make_master_addendum2` v1.1 to the filled shell. This avoids the shallower second frame in the July 1 shell. See [third-party notices](../THIRD_PARTY_NOTICES.md).

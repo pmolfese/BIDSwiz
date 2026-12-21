@@ -81,6 +81,7 @@ import Combine
             let converter = NativeConverterLocation.resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "")
             guard converter.isAvailable else { throw Engine.engineError("Choose dcm2niix in BIDSwiz Settings first.") }
             let version = UserDefaults.standard.string(forKey: NativeFilenameSchema.preferenceKey) ?? NativeFilenameSchema.defaultVersion
+            let defaceT1w = UserDefaults.standard.bool(forKey: Defacer.preferenceKey)
             let geOffset = UserDefaults.standard.string(forKey: NativePhysiology.GEOffset.preferenceKey) ?? NativePhysiology.GEOffset.defaultText
             let job = UUID()
             running = true; stopRequested = false
@@ -111,7 +112,7 @@ import Combine
                             }
                             return try NativeBatch.convert(input: input, participant: row.participant, session: row.session,
                                 output: output, config: config, version: version, gePhysioOffset: geOffset, converter: converter.path,
-                                cache: cache.directory, progress: progress)
+                                cache: cache.directory, defaceT1w: defaceT1w, progress: progress)
                         }
                         worker = work
                         let response = try await work.value

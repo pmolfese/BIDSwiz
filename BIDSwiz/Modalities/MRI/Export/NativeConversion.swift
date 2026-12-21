@@ -139,7 +139,8 @@ enum NativeConversion {
         }
         return issues
     }
-    static func preflight(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment]) throws -> (URL, [ScanAssociation]) {
+    static func preflight(_ workspace: ImportWorkspace, _ config: ProtocolConfiguration, _ records: [SeriesAssessment],
+                          defaceT1w: Bool = false) throws -> (URL, [ScanAssociation]) {
         guard !records.contains(where: { $0.status == "Needs review" }) else { throw Engine.engineError("Resolve or exclude every series marked Needs review before conversion.") }
         if let issue = NativePhysiology.issue(workspace, records, config.enabledPhysiologyTiming) { throw Engine.engineError(issue) }
         let included = Set(records.filter { $0.status == "Included" }.map(\.id))
@@ -165,6 +166,19 @@ enum NativeConversion {
         for record in records where included.contains(record.id) {
             guard !record.preview.isEmpty else { throw Engine.engineError("A study or BIDS assignment is incomplete.") }
             let stem = record.previewStem
+            if defaceT1w, Defacer.applies(to: record.output) {
+                let backup = Defacer.originals + stem
+                var directory = output
+                for component in backup.split(separator: "/").dropLast() {
+                    directory.appendPathComponent(String(component))
+                    if (try? fm.destinationOfSymbolicLink(atPath: directory.path)) != nil {
+                        throw Engine.engineError("Private Defacer originals cannot be saved through a symbolic link.")
+                    }
+                }
+                if [".nii", ".nii.gz", ".json"].contains(where: { fm.fileExists(atPath: output.appendingPathComponent(backup + $0).path) }) {
+                    throw Engine.engineError("A private original already exists for " + stem + ". Choose a different run or destination.")
+                }
+            }
             if [".nii", ".nii.gz", ".json", ".bval", ".bvec"].contains(where: { fm.fileExists(atPath: output.appendingPathComponent(stem + $0).path) }) { throw Engine.engineError("An output appeared after planning. Refresh the output review to allocate a new run; nothing was overwritten.") }
         }
         return (output, try resolvedAssociations(workspace, config, records))
@@ -261,10 +275,11 @@ enum NativeConversion {
         var data = try encoder.encode(value); data.append(10)
         try data.write(to: url, options: .atomic)
     }
-    static func convert(workspace: ImportWorkspace, config: ProtocolConfiguration, cache: URL? = nil, progress: NativeProgress) throws -> EngineResponse {
+    static func convert(workspace: ImportWorkspace, config: ProtocolConfiguration, cache: URL? = nil,
+                        defaceT1w: Bool = false, progress: NativeProgress) throws -> EngineResponse {
         progress.report("Checking conversion plan", "Checking decisions, associations, and output names…", force: true)
         let records = NativeRules.assess(workspace, config)
-        let (output, groups) = try preflight(workspace, config, records)
+        let (output, groups) = try preflight(workspace, config, records, defaceT1w: defaceT1w)
         let included = records.filter { $0.status == "Included" }
         let byID = Dictionary(uniqueKeysWithValues: workspace.series.map { ($0.id, $0) })
         let stage = try NativeTemporaryFiles.createStage(in: output, cache: cache)
@@ -272,7 +287,10 @@ enum NativeConversion {
         let publish = stage.appendingPathComponent("publish")
         try fm.createDirectory(at: publish, withIntermediateDirectories: true)
         var artifacts: [String: String] = [:], metadata: [String: [String: JSONValue]] = [:]
+        var defacer: Defacer?
+        var reviews = [Defacer.Review]()
         for (ordinal, record) in included.enumerated() {
+            try Task.checkCancellation()
             let series = byID[record.id]!, assignment = record.output!
             let context = "Series \(ordinal + 1) of \(included.count) · \(series.number) \(series.name)"
             let image = try series.cachedImageURL()
@@ -299,7 +317,20 @@ enum NativeConversion {
             let relative = record.previewStem, destination = publish.appendingPathComponent(relative)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let stagedImage = URL(fileURLWithPath: destination.path + ext)
-            try fm.copyItem(at: image, to: stagedImage)
+            if defaceT1w, Defacer.applies(to: assignment) {
+                progress.report("Defacing T1w image", context, ordinal, included.count, force: true)
+                do {
+                    let plugin = try defacer ?? Defacer()
+                    defacer = plugin
+                    reviews += try plugin.stage(image: image, relative: relative + ext, in: publish)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw Engine.engineError("Defacer stopped export of " + relative + ". " + error.localizedDescription)
+                }
+            } else {
+                try fm.copyItem(at: image, to: stagedImage)
+            }
             if GradientRole(assignment) != nil {
                 try GradientFiles(image: image).copy(to: stagedImage)
             }
@@ -317,9 +348,10 @@ enum NativeConversion {
         let exported = physio.filter { $0.hasSuffix("_physio.tsv.gz") }.count
         let outputs = (Array(artifacts.values) + physio).sorted()
         struct Report: Encodable {
-            let application = "BIDSwiz 0.2"
+            let application = "BIDSwiz " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development")
             let configuration: ProtocolConfiguration
             let outputs: [String]
+            let defacer: [Defacer.Review]?
             let detectedRecordingCount: Int
             let exportedRecordingCount: Int
             let excludedSeriesCount: Int
@@ -329,12 +361,14 @@ enum NativeConversion {
         let reportPath = "code/bidswiz/conversion-" + UUID().uuidString + ".json"
         let report = publish.appendingPathComponent(reportPath)
         try fm.createDirectory(at: report.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try writeJSON(Report(configuration: config, outputs: outputs, detectedRecordingCount: detected, exportedRecordingCount: exported, excludedSeriesCount: records.filter { $0.status == "Excluded" }.count), report)
+        try writeJSON(Report(configuration: config, outputs: outputs, defacer: defaceT1w ? reviews : nil,
+                             detectedRecordingCount: detected, exportedRecordingCount: exported, excludedSeriesCount: records.filter { $0.status == "Excluded" }.count), report)
+        try Task.checkCancellation()
         // Independent BIDSwiz instances share this lock only during publication.
         let lock = open(output.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK)
         guard lock >= 0 else { throw Engine.engineError("Could not lock the output dataset: " + String(cString: strerror(errno))) }
         defer { close(lock) }
-        _ = try preflight(workspace, config, records)
+        _ = try preflight(workspace, config, records, defaceT1w: defaceT1w)
         // Check the staged image and final sidecar against the destination as it
         // exists under the publication lock, even if the import snapshot was valid.
         var stagedLinks: [String: FieldmapLinks.Metadata] = [:]
@@ -396,7 +430,8 @@ enum NativeConversion {
                     newDirectories.insert(directory)
                     directory.deleteLastPathComponent()
                 }
-                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                let permissions: [FileAttributeKey: Any]? = relative.hasPrefix(Defacer.originals) ? [.posixPermissions: 0o700] : nil
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: permissions)
                 try fm.linkItem(at: path, to: destination)
                 created.append(destination)
             }
@@ -408,7 +443,10 @@ enum NativeConversion {
             for directory in newDirectories.sorted(by: { $0.path.count > $1.path.count }) { _ = rmdir(directory.path) }
             throw error
         }
+        let defaceSummary = reviews.isEmpty ? "" : " Defaced T1w volumes · \(reviews.count). Review the PNGs and keep sourcedata/pre-deface private."
         let recordingSummary = detected > 0 ? " Exported \(exported) of \(detected) physiological recordings." : ""
-        return EngineResponse(assessments: records, message: "Converted \(artifacts.count) series. \(records.filter { $0.status == "Excluded" }.count) excluded.\(recordingSummary) BIDS validator has not been run.", files: outputs, report: output.appendingPathComponent(reportPath).path)
+        return EngineResponse(assessments: records, message: "Converted \(artifacts.count) series. \(records.filter { $0.status == "Excluded" }.count) excluded.\(defaceSummary)\(recordingSummary) BIDS validator has not been run.", files: outputs,
+                              report: output.appendingPathComponent(reportPath).path,
+                              defacerPreviews: reviews.isEmpty ? nil : reviews.map { output.appendingPathComponent($0.preview) })
     }
 }

@@ -21,39 +21,9 @@ enum NativeScanPreview {
         try slices(at: series.cachedImageURL())
     }
 
-    private enum Scalar: Int {
-        case uint8 = 2, int16 = 4, int32 = 8, float32 = 16, float64 = 64
-        case int8 = 256, uint16 = 512, uint32 = 768, int64 = 1024, uint64 = 1280
-        var width: Int {
-            switch self {
-            case .uint8, .int8: 1
-            case .uint16, .int16: 2
-            case .uint32, .int32, .float32: 4
-            case .uint64, .int64, .float64: 8
-            }
-        }
-        func value(in bytes: UnsafeRawBufferPointer, at offset: Int, little: Bool) -> Double {
-            func read<T: FixedWidthInteger>(_ type: T.Type) -> T {
-                NativeNIfTIHeader.integer(type, in: bytes, at: offset, little: little)
-            }
-            switch self {
-            case .uint8: return Double(bytes[offset])
-            case .int8: return Double(Int8(bitPattern: bytes[offset]))
-            case .uint16: return Double(read(UInt16.self))
-            case .int16: return Double(read(Int16.self))
-            case .uint32: return Double(read(UInt32.self))
-            case .int32: return Double(read(Int32.self))
-            case .uint64: return Double(read(UInt64.self))
-            case .int64: return Double(read(Int64.self))
-            case .float32: return Double(Float(bitPattern: read(UInt32.self)))
-            case .float64: return Double(bitPattern: read(UInt64.self))
-            }
-        }
-    }
-
     static func slices(at url: URL) throws -> [NativeSlice] {
         try NativeNIfTIHeader.withHeader(at: url) { header, file in
-            guard let scalar = Scalar(rawValue: header.short(70)), header.short(72) == scalar.width * 8 else {
+            guard let scalar = NativeNIfTIHeader.Scalar(rawValue: header.short(70)), header.short(72) == scalar.width * 8 else {
                 throw Engine.engineError("This NIfTI voxel datatype is unsupported for preview.")
             }
             let offset = header.float(108)

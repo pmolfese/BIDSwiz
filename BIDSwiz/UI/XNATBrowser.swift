@@ -240,6 +240,7 @@ struct XNATBrowser: View {
     }
 
     private func preferences() {
+        UserDefaults.standard.set("xnat", forKey: SettingsTab.pluginKey)
         settingsTab = .plugins
         openSettings()
     }

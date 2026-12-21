@@ -102,6 +102,7 @@ final class ImportCache {
     @Published var showImportWarnings = false
     @Published var importWarnings: [String] = []
     @Published var conversionReport: String?
+    @Published var defacerPreviews: [URL] = []
     var converterLocation: NativeConverterLocation { .resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "") }
     var converterUnavailable: Bool { !converterLocation.isAvailable }
 
@@ -314,6 +315,7 @@ final class ImportCache {
                 self.workspace = workspace
                 self.selectedSeriesIDs = Set(workspace.series.prefix(1).map(\.id))
                 self.conversionReport = nil
+                self.defacerPreviews = []
                 self.page = workspace.series.isEmpty ? "Import" : "Review series"
                 if !workspace.series.isEmpty { onSuccess?() }
                 self.refresh()
@@ -468,9 +470,11 @@ final class ImportCache {
         else { panel.begin(completionHandler: completion) }
     }
     func convert() {
-        let extra = importDirectory.map { ["cacheDirectory": $0.path] } ?? [:]
+        var extra: [String: Any] = ["defaceT1w": UserDefaults.standard.bool(forKey: Defacer.preferenceKey)]
+        extra["cacheDirectory"] = importDirectory?.path
         perform("convert", title: "Preparing BIDS output…", extra: extra) { response in
             self.message = response.message; self.conversionReport = response.report
+            self.defacerPreviews = response.defacerPreviews ?? []
             if let records = response.assessments { self.assessments = records }
         }
     }

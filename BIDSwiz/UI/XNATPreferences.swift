@@ -16,88 +16,44 @@ struct XNATPreferences: View {
     @AppStorage(XNATDownloads.folderKey) private var downloadFolder = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("XNAT", systemImage: "server.rack").font(.title2.bold())
-                Label("Read-only access", systemImage: "checkmark.shield.fill")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.primary, .teal)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(.teal.opacity(0.12), in: Capsule())
-                    .help("Always enforced by BIDSwiz for study data. Your XNAT account permissions stay the same.")
-                Spacer()
-                Button("Add server…") { signInRequest = SignInRequest(site: nil) }
-            }
-            Text("Browse sessions and download DICOM scans. BIDSwiz blocks uploads, edits and deletions of XNAT study data.")
-                .foregroundStyle(.secondary)
-            List(settings.sites) { site in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(site.name).bold()
-                        Spacer()
-                        Text(site.remembered ? "Token in Keychain" : settings.available(site) ? "This launch only" : "Signed out")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text(verbatim: site.account + " · " + site.base.absoluteString).font(.callout).textSelection(.enabled)
-                    if settings.available(site) {
-                        Toggle("Keep me signed in on this Mac", isOn: Binding(get: { site.remembered }, set: { value in
-                            error = nil
-                            Task {
-                                do { try await settings.remember(value, for: site) }
-                                catch { self.error = error.localizedDescription }
-                            }
-                        }))
-                    }
-                    HStack {
-                        Button(settings.available(site) ? "Update sign-in…" : "Sign in…") {
-                            signInRequest = SignInRequest(site: site)
-                        }
-                        if settings.available(site) { Button("Sign out") { disconnect(site, remove: false) } }
-                        Spacer()
-                        Button("Remove…") { removing = site }
-                    }.buttonStyle(.bordered)
-                }.padding(.vertical, 6)
-            }
-            .overlay {
-                if settings.sites.isEmpty { ContentUnavailableView("No XNAT servers", systemImage: "server.rack") }
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle("Keep DICOM ZIPs after conversion", isOn: $keepZIPs)
-                Text("One ZIP per scan. DICOMs can contain identifying information.")
-                    .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsGroup {
                 HStack {
-                    let folder = XNATDownloads.directory(downloadFolder)
-                    Text("Save to")
-                    Text(verbatim: (folder.path as NSString).abbreviatingWithTildeInPath)
-                        .lineLimit(1).truncationMode(.middle).help(folder.path)
+                    if settings.sites.isEmpty {
+                        SettingsLabel(title: "Servers", detail: "No servers configured")
+                    } else {
+                        Text("Servers").font(.headline)
+                    }
                     Spacer()
-                    Button("Open") {
-                        error = nil
-                        do {
-                            try XNATDownloads.prepare(folder)
-                            NSWorkspace.shared.open(folder)
-                        } catch { self.error = error.localizedDescription }
-                    }
-                    Button("Choose…") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseFiles = false
-                        panel.canChooseDirectories = true
-                        panel.canCreateDirectories = true
-                        panel.directoryURL = folder
-                        if panel.runModal() == .OK, let url = panel.url {
-                            downloadFolder = url.path
-                            error = nil
-                        }
-                    }
-                    Button("Reset") { downloadFolder = ""; error = nil }
-                        .disabled(downloadFolder.isEmpty).help("Use ~/Downloads/BIDSwiz")
-                }.controlSize(.small)
+                    Button("Add server…") { signInRequest = SignInRequest(site: nil) }
+                }
+                ForEach(settings.sites) { site in
+                    Divider()
+                    server(site)
+                }
+            }
+            Label {
+                SettingsLabel(title: "Read-only access",
+                              detail: "Browse sessions and download scans. BIDSwiz blocks uploads, edits and deletions of XNAT study data.")
+            } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(Color.settingsTeal) }
+            SettingsGroup(title: "Downloads") {
+                Toggle(isOn: $keepZIPs) {
+                    SettingsLabel(title: "Keep DICOM ZIPs after conversion",
+                                  detail: "One ZIP per scan. DICOMs can contain identifying information.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.toggleStyle(.switch)
+                .accessibilityLabel("Keep DICOM ZIPs after conversion")
+                if keepZIPs {
+                    Divider()
+                    folderControls
+                }
             }
             Divider()
-            HStack {
-                Text("Connections are shared across windows. Sign out to clear the local token. Revoke tokens in your XNAT account.")
-                    .font(.caption).foregroundStyle(.secondary)
+            HStack(alignment: .top) {
+                DisclosureGroup("About connections") {
+                    Text("Connections are shared across windows. Sign out to clear the local token. Revoke tokens in your XNAT account.")
+                        .font(.callout).foregroundStyle(.secondary).padding(.top, 6)
+                }.foregroundStyle(Color.accentColor)
                 Spacer()
                 XNATLogButton().controlSize(.small)
             }
@@ -110,6 +66,67 @@ struct XNATPreferences: View {
         .confirmationDialog("Remove this server, its saved searches and its saved token?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing
         ) { site in Button("Remove server", role: .destructive) { disconnect(site, remove: true) } }
+    }
+
+    private func server(_ site: XNATSite) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(site.name).bold()
+                Spacer()
+                Text(site.remembered ? "Token in Keychain" : settings.available(site) ? "This launch only" : "Signed out")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(verbatim: site.account + " · " + site.base.absoluteString).font(.callout).textSelection(.enabled)
+            if settings.available(site) {
+                Toggle("Keep me signed in on this Mac", isOn: Binding(get: { site.remembered }, set: { value in
+                    error = nil
+                    Task {
+                        do { try await settings.remember(value, for: site) }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }))
+            }
+            HStack {
+                Button(settings.available(site) ? "Update sign-in…" : "Sign in…") {
+                    signInRequest = SignInRequest(site: site)
+                }
+                if settings.available(site) { Button("Sign out") { disconnect(site, remove: false) } }
+                Spacer()
+                Button("Remove…") { removing = site }
+            }.buttonStyle(.bordered)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(site.name)
+    }
+
+    private var folderControls: some View {
+        HStack {
+            let folder = XNATDownloads.directory(downloadFolder)
+            Text("Save to")
+            Text(verbatim: (folder.path as NSString).abbreviatingWithTildeInPath)
+                .lineLimit(1).truncationMode(.middle).help(folder.path)
+            Spacer()
+            Button("Open") {
+                error = nil
+                do {
+                    try XNATDownloads.prepare(folder)
+                    NSWorkspace.shared.open(folder)
+                } catch { self.error = error.localizedDescription }
+            }
+            Button("Choose…") {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.canCreateDirectories = true
+                panel.directoryURL = folder
+                if panel.runModal() == .OK, let url = panel.url {
+                    downloadFolder = url.path
+                    error = nil
+                }
+            }
+            Button("Reset") { downloadFolder = ""; error = nil }
+                .disabled(downloadFolder.isEmpty).help("Use ~/Downloads/BIDSwiz")
+        }.controlSize(.small)
     }
 
     private func disconnect(_ site: XNATSite, remove: Bool) {

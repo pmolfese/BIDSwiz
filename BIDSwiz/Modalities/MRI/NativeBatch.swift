@@ -4,7 +4,8 @@ import Foundation
 
 enum NativeBatch {
     static func convert(input: URL, participant: String, session: String, output: URL, config: ProtocolConfiguration,
-                        version: String, gePhysioOffset: String = NativePhysiology.GEOffset.defaultText, converter: String, cache: URL, progress: NativeProgress) throws -> EngineResponse {
+                        version: String, gePhysioOffset: String = NativePhysiology.GEOffset.defaultText, converter: String, cache: URL,
+                        defaceT1w: Bool = false, progress: NativeProgress) throws -> EngineResponse {
         guard NativeRules.label(participant), session.isEmpty || NativeRules.label(session) else {
             throw Engine.engineError("Participant and session labels must be alphanumeric.")
         }
@@ -26,6 +27,6 @@ enum NativeBatch {
             throw Engine.engineError("Series " + (workspace.series.first { $0.id == record.id }?.number ?? "") + " needs review. " + record.issues.joined(separator: " "))
         }
         try Task.checkCancellation()
-        return try NativeConversion.convert(workspace: workspace, config: config, cache: cache, progress: progress)
+        return try NativeConversion.convert(workspace: workspace, config: config, cache: cache, defaceT1w: defaceT1w, progress: progress)
     }
 }

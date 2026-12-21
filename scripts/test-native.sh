@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 mkdir -p .build/module-cache
-cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json .build/
+cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json BIDSwiz/Modalities/MRI/Resources/defacer-*.nii.gz .build/
 xcrun swiftc -swift-version 5 -module-cache-path .build/module-cache -import-objc-header BIDSwiz/Shared/BIDSwiz-Bridging-Header.h \
   BIDSwiz/Shared/**/*.swift BIDSwiz/Modalities/**/*.swift \
   BIDSwizTests/Fixtures/*.swift tests/NativeEngineTests.swift tests/BOLDTimingTests.swift tests/DiffusionGradientTests.swift tests/FieldmapLinkTests.swift tests/GREFieldmapTests.swift \

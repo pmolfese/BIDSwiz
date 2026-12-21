@@ -334,6 +334,7 @@ struct EngineResponse: Decodable {
     var message: String?
     var files: [String]?
     var report: String?
+    var defacerPreviews: [URL]?
 }
 
 enum JSONValue: Codable, Equatable {

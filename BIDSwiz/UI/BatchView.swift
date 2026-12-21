@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import AppKit
 
 struct BatchView: View {
+    @AppStorage(Defacer.preferenceKey) private var defaceT1w = false
     @ObservedObject var queue: BatchQueue
     @State private var dropTargeted = false
     @State private var source: SourcePlugin?
@@ -39,6 +40,9 @@ struct BatchView: View {
                 .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
                     guard !queue.running else { return false }
                     return DropCollector.load(providers, completion: addInputs)
+                }
+                if defaceT1w && !queue.running {
+                    Label("Defacer will process T1w images. Review the PNGs and keep sourcedata/pre-deface/ private.", systemImage: "lock.fill").font(.callout)
                 }
                 Text("Enter a unique participant/session pair for each row. Unmatched scans are skipped.").font(.caption)
                 ScrollView {

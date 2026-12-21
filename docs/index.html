@@ -74,7 +74,7 @@
     <h3>Connect to a server</h3>
     <div class="connect">
       <div>
-        <p>Open <b>Settings → Plug-ins → Add server…</b> and check the full HTTPS address, including any site path.</p>
+        <p>Open <b>Settings → Plug-ins → XNAT → Add server…</b> and check the full HTTPS address, including any site path.</p>
         <p>Enter your XNAT username and password. BIDSwiz requests an alias token and discards the password. For sites requiring browser sign-in, create a token under <b>Manage Alias Tokens</b> on the XNAT website and choose <b>Alias token</b> here.</p>
       </div>
       <a href="images/xnat-sign-in.png"><img width="960" height="776" src="images/xnat-sign-in.png" alt="Sign-in sheet with Password and Alias token options and an unchecked Keep me signed in box"></a>
@@ -204,7 +204,7 @@
     <p>For one session choose <b>Download &amp; review</b>. For several choose <b>Review one first…</b> to queue the rest after the example opens. BIDSwiz downloads each scan’s DICOM resource as a ZIP and checks the extracted files locally.</p>
     <p>Watch the scan number and bytes received. The progress bar shows the percentage of the current ZIP when XNAT reports its size. After the download, BIDSwiz verifies the files and converts the DICOMs for Review.</p>
     <h3>Keep original DICOMs</h3>
-    <p>By default, BIDSwiz removes temporary ZIPs and extracted DICOMs after conversion. To save one ZIP per scan, check <b>Settings → Plug-ins → Keep DICOM ZIPs after conversion</b> before downloading or adding studies to Batch. Use <b>Open</b> to see <code>~/Downloads/BIDSwiz</code> or <b>Choose…</b> to select another folder.</p>
+    <p>By default, BIDSwiz removes temporary ZIPs and extracted DICOMs after conversion. To save one ZIP per scan, check <b>Settings → Plug-ins → XNAT → Keep DICOM ZIPs after conversion</b> before downloading or adding studies to Batch. Use <b>Open</b> to see <code>~/Downloads/BIDSwiz</code> or <b>Choose…</b> to select another folder.</p>
     <p>BIDSwiz creates a separate folder for each verified download. Saved ZIPs can contain identifying information and stay on disk until you remove them. Choose a location approved for your data.</p>
     <details><summary>Using a .xcat catalog instead</summary><p>Choose <b>Open .xcat…</b> for a scan-level DICOM catalog. Choose the matching server and confirm relative links. Check the session IDs and selected scan counts before continuing. Expand a session to uncheck individual scans. Only scan IDs listed in the catalog are available. Saved searches and dates don’t apply here.</p></details>
   </section>
@@ -232,6 +232,7 @@
     <h2>Check filenames and export</h2>
     <p>Choose the destination and confirm the participant and optional session using your study key. Look for unresolved assignments, identifying metadata and unexpected filenames. For example, the second echo might be named <code>sub-017_ses-01_task-rest_echo-2_bold.nii.gz</code>.</p>
     <figure><a href="images/output.png"><img loading="lazy" width="2600" height="1700" src="images/output.png" alt="Output showing the participant, session, destination and proposed BIDS filenames"></a></figure>
+    <p>In the development build, <b>Settings → Plug-ins → Defacer</b> enables experimental T1w defacing for new exports and batches. Review each PNG and scan for remaining facial features or brain tissue loss. <b>Keep <code>sourcedata/pre-deface/</code> private.</b> That folder contains the originals and previews inside the output dataset.</p>
     <p>Choose <b>Finalize BIDS export</b> to write the included images, sidecars and selected recordings to your destination. Check the resulting dataset before sharing it.</p>
   </section>
   <section id="batch">
