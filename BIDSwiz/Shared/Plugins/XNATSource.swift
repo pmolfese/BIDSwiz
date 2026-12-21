@@ -234,9 +234,11 @@ struct XNATStudy: RemoteStudy {
     }
 
     func download(into directory: URL, progress: NativeProgress) async throws {
-        let fm = FileManager.default
+        try await download(into: directory, progress: progress, manifests: nil, archivesFolder: nil)
+    }
+
+    func scanIDs() async throws -> [String] {
         let id = try XNATPath.check(session.id)
-        progress.report("Checking XNAT session", "Listing MR scans…", force: true)
         let scans: [String]
         if let selected = session.scans {
             scans = try selected.map(XNATPath.check)
@@ -246,6 +248,17 @@ struct XNATStudy: RemoteStudy {
         guard !scans.isEmpty, Set(scans).count == scans.count, !scans.contains(where: { $0.uppercased() == "ALL" }) else {
             throw Engine.engineError("The XNAT session has no scans or repeated scan identifiers.")
         }
+        return scans
+    }
+
+    func download(into directory: URL, progress: NativeProgress,
+                  manifests: [XNATDownloads.Scan]?, archivesFolder: URL?, received: ((Int64) -> Void)? = nil) async throws {
+        let fm = FileManager.default
+        let id = try XNATPath.check(session.id)
+        progress.report("Checking XNAT session", "Listing MR scans…", force: true)
+        let scans: [String]
+        if let manifests { scans = manifests.map(\.id) }
+        else { scans = try await scanIDs() }
         let attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         try fm.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: attributes)
         // Clean up only directories created by this transfer.
@@ -253,7 +266,7 @@ struct XNATStudy: RemoteStudy {
         var success = false
         defer { if !success { try? fm.removeItem(at: directory) } }
         // Keep the compressed files outside the tree passed to dcm2niix.
-        let archives = directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let archives = archivesFolder ?? directory.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: archives, withIntermediateDirectories: false, attributes: attributes)
         defer { if !success { try? fm.removeItem(at: archives) } }
         var bytes: Int64 = 0, entries = 0
@@ -261,15 +274,19 @@ struct XNATStudy: RemoteStudy {
             try Task.checkCancellation()
             let detail = "Scan \(index + 1) of \(scans.count)"
             progress.report("Checking DICOM files", detail, force: true)
-            let files = try await connection.rows(.dicomFiles(session: id, scan: scan))
+            let files: [XNATConnection.Row]
+            if let manifest = manifests?[index].files { files = manifest }
+            else { files = try await connection.rows(.dicomFiles(session: id, scan: scan)) }
             guard !files.isEmpty else { throw Engine.engineError("\(detail) has no DICOM files. Check the session in XNAT.") }
             let zip = archives.appendingPathComponent(String(format: "scan-%03d.zip", index + 1))
             let started = ContinuousClock.now
             for attempt in 0...1 {
+                let byteCounter = received.map { XNATDownloadByteCounter(received: $0) }
                 let stage = "\(attempt == 0 ? "Downloading" : "Retrying") scan \(index + 1) of \(scans.count)"
                 progress.report("Requesting scan \(index + 1) of \(scans.count)", "Waiting for XNAT…", force: true)
                 do {
                     _ = try await connection.read(.download(session: id, scan: scan, to: zip)) { received, expected in
+                        byteCounter?.update(received)
                         let known = expected > 0 && received <= expected
                         let size = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
                         let total = known ? " of " + ByteCountFormatter.string(fromByteCount: expected, countStyle: .file) : ""

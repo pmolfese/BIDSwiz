@@ -14,8 +14,8 @@ import SwiftUI
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        WindowGroup(id: "main", for: URL.self) { $download in
+            ContentView(downloadedFrom: download)
         }
         .defaultSize(width: 1280, height: 850)
         .commands {

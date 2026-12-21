@@ -28,7 +28,7 @@ for points in 16 32 128 256 512; do
 done
 iconutil --convert icns "$stage/AppIcon.iconset" --output "$APP/Contents/Resources/BIDSwiz.icns"
 cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json BIDSwiz/Modalities/MRI/Resources/defacer-*.nii.gz "$APP/Contents/Resources/"
-cp BIDSwiz/App/Credits.rtf LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
+cp BIDSwiz/PrivacyInfo.xcprivacy BIDSwiz/App/Credits.rtf LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 # Read the app target's versions with Command Line Tools alone.
 project=BIDSwiz.xcodeproj/project.xcproj
 target_index=0

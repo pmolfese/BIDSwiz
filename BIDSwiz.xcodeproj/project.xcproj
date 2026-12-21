@@ -16,6 +16,7 @@
       "path": "BIDSwiz",
       "children": [
         { "kind": "folder", "path": "App", "target-membership": [ "BIDSwiz" ] },
+        { "path": "PrivacyInfo.xcprivacy", "target-membership": [ "BIDSwiz/resources" ] },
         { "path": "Assets.xcassets", "target-membership": [ "BIDSwiz/resources" ] },
         { "kind": "folder", "path": "Modalities", "target-membership": [ "BIDSwiz", "BIDSwizTests" ] },
         { "kind": "folder", "path": "Shared", "target-membership": [ "BIDSwiz", "BIDSwizTests" ] },
@@ -70,7 +71,7 @@
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "LM_SKIP_METADATA_EXTRACTION": "YES",
         "MACOSX_DEPLOYMENT_TARGET": "14.0",
-        "MARKETING_VERSION": "0.3.0",
+        "MARKETING_VERSION": "0.4.0",
         "OTHER_LDFLAGS": [
           "$(inherited)",
           "-lz",

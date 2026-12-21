@@ -7,6 +7,7 @@ import AppKit
 struct BatchView: View {
     @AppStorage(Defacer.preferenceKey) private var defaceT1w = false
     @ObservedObject var queue: BatchQueue
+    @Environment(\.openWindow) private var openWindow
     @State private var dropTargeted = false
     @State private var source: SourcePlugin?
     @State private var catalog: URL?
@@ -79,7 +80,10 @@ struct BatchView: View {
                     Button("Cancel") { source = nil }.keyboardShortcut(.cancelAction)
                 }
                 plugin.browser(SourceActions(catalog: catalog, closeCatalog: { catalog = nil }, review: nil,
-                    addToBatch: { queue.addStudies($0); source = nil }))
+                    addToBatch: { queue.addStudies($0); source = nil }, downloaded: { folder in
+                        source = nil
+                        openWindow(id: "main", value: folder)
+                    }))
             }.padding(22).frame(width: 880, height: 555)
         }
         .alert("Batch conversion", isPresented: Binding(get: { queue.error != nil }, set: { if !$0 { queue.error = nil } })) {

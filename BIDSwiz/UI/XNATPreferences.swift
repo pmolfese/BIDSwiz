@@ -13,6 +13,8 @@ struct XNATPreferences: View {
     @State private var error: String?
     @State private var removing: XNATSite?
     @AppStorage(XNATDownloads.keepKey) private var keepZIPs = false
+    @AppStorage(XNATDownloads.checkSizeKey) private var checkSize = false
+    @AppStorage(XNATDownloads.concurrencyKey) private var concurrency = XNATDownloads.defaultConcurrency
     @AppStorage(XNATDownloads.folderKey) private var downloadFolder = ""
 
     var body: some View {
@@ -37,16 +39,24 @@ struct XNATPreferences: View {
                               detail: "Browse sessions and download scans. BIDSwiz blocks uploads, edits and deletions of XNAT study data.")
             } icon: { Image(systemName: "checkmark.shield.fill").foregroundStyle(Color.settingsTeal) }
             SettingsGroup(title: "Downloads") {
+                XNATDownloadConcurrencyPicker(value: $concurrency)
+                Text("Download 1–6 sessions at once. Scans within each session download in order.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                Toggle("Check download size", isOn: $checkSize).toggleStyle(.switch)
+                Text("Optionally estimate working space and check available storage before downloading. Off by default.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
                 Toggle(isOn: $keepZIPs) {
                     SettingsLabel(title: "Keep DICOM ZIPs after conversion",
                                   detail: "One ZIP per scan. DICOMs can contain identifying information.")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.toggleStyle(.switch)
                 .accessibilityLabel("Keep DICOM ZIPs after conversion")
-                if keepZIPs {
-                    Divider()
-                    folderControls
-                }
+                Divider()
+                folderControls
+                Text("The Downloaded tab searches this folder for saved XNAT sessions.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
             HStack(alignment: .top) {
@@ -138,7 +148,7 @@ struct XNATPreferences: View {
     }
 }
 
-private struct XNATSignIn: View {
+struct XNATSignIn: View {
     private enum Method { case password, alias }
 
     let site: XNATSite?
@@ -242,5 +252,14 @@ private struct XNATSignIn: View {
                 return
             } catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+struct XNATDownloadConcurrencyPicker: View {
+    @Binding var value: Int
+    var body: some View {
+        Picker("Simultaneous sessions", selection: Binding(get: { XNATDownloads.concurrencyLimit(value) }, set: { value = $0 })) {
+            ForEach(1...6, id: \.self) { Text(String($0)).tag($0) }
+        }.fixedSize().help("Maximum sessions downloading at once. Default: 2. Use 1 for sequential downloads.")
     }
 }

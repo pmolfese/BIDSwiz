@@ -1,6 +1,7 @@
 // Developed by P. Molfese, National Institutes of Health (NIH).
 // A work of the US Government (17 U.S.C. § 105). International copyrights may apply.
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 
 struct XNATLogButton: View {
@@ -29,6 +30,8 @@ struct XNATBrowser: View {
     @Environment(\.openSettings) private var openSettings
     @AppStorage(SettingsTab.preferenceKey) private var settingsTab = SettingsTab.general
     @AppStorage(XNATDownloads.keepKey) private var keepZIPs = false
+    @AppStorage(XNATDownloads.checkSizeKey) private var checkSize = false
+    @AppStorage(XNATDownloads.concurrencyKey) private var concurrency = XNATDownloads.defaultConcurrency
     @AppStorage(XNATDownloads.folderKey) private var downloadFolder = ""
     @State private var siteID: UUID?
     @State private var projects: [XNATProject] = []
@@ -66,6 +69,10 @@ struct XNATBrowser: View {
     @State private var loaded: Request?
     @State private var loadedQuery: XNATSessionQuery?
     @State private var confirmedServer = false
+    @State private var downloadRequest: XNATDownloadRequest?
+    @State private var completedDownload: URL?
+    @State private var signInSite: XNATSite?
+
 
     private var catalogURL: URL? { opened ?? actions.catalog }
     private var site: XNATSite? {
@@ -179,8 +186,29 @@ struct XNATBrowser: View {
                 } description: {
                     Text("Sign in with your XNAT username and password or an alias token to browse projects and download scans.")
                 } actions: {
-                    Button("Open Plug-in Settings…", action: preferences).buttonStyle(.borderedProminent)
+                    if let site {
+                        Button("Sign in…") { signInSite = site }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(settings.changing)
+                            .help("Sign in to " + site.name + " as " + site.account)
+                    } else {
+                        Button("Open Plug-in Settings…", action: preferences).buttonStyle(.borderedProminent)
+                    }
                 }
+            }
+        }
+        .sheet(item: $signInSite) { site in
+            XNATSignIn(site: site, settings: settings)
+        }
+        .sheet(item: $downloadRequest, onDismiss: {
+            if let folder = completedDownload {
+                completedDownload = nil
+                actions.downloaded(folder)
+            }
+        }) { request in
+            XNATDownloadView(studies: request.studies, folder: request.folder, checkSize: request.checkSize, concurrency: request.concurrency) { folder in
+                completedDownload = folder
+                downloadRequest = nil
             }
         }
         .onDisappear { scanLists.cancelPending() }
@@ -318,6 +346,12 @@ struct XNATBrowser: View {
                         .foregroundStyle(.secondary)
                 }.font(.callout)
                 HStack {
+                    Toggle("Check download size", isOn: $checkSize)
+                        .help("Estimate space and check available storage before downloading. Off by default.")
+                    Spacer()
+                    XNATDownloadConcurrencyPicker(value: $concurrency)
+                }.font(.callout)
+                HStack {
                     if loading && catalogURL == nil && loaded == request {
                         Text((showingPreview ? "Recent scans first · " : "") + "Loading sessions" + fetchProgress + "…")
                             .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -327,6 +361,9 @@ struct XNATBrowser: View {
                             .help(keepZIPs ? XNATDownloads.directory(downloadFolder).path : "Change ZIP storage in Plug-in Settings.")
                     }
                     Spacer()
+                    Button("Download selected…") { downloadSelected(site) }
+                        .disabled(selected.isEmpty)
+                        .help("Save verified DICOM ZIPs without conversion or review.")
                     if actions.review != nil {
                         if selected.count == 1 {
                             Button("Download & review") { submit(site, reviewID: selected.first) }
@@ -491,6 +528,23 @@ struct XNATBrowser: View {
         }
     }
 
+    private func downloadSelected(_ site: XNATSite) {
+        guard ready || showingPreview, site == self.site, let client = settings.connection(site),
+              settings.available(site), !chosen.isEmpty else { return }
+        let studies = chosen.map { XNATStudy(site: site, session: $0, connection: client) }
+        let panel = NSOpenPanel()
+        panel.title = "Download selected DICOM scans"
+        panel.prompt = "Download here"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = XNATDownloads.directory(downloadFolder)
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        downloadFolder = folder.path
+        downloadRequest = XNATDownloadRequest(studies: studies, folder: folder, checkSize: checkSize, concurrency: XNATDownloads.concurrencyLimit(concurrency))
+    }
+
     private func submit(_ site: XNATSite, reviewID: String?) {
         guard ready || showingPreview, site == self.site, let client = settings.connection(site), settings.available(site), !chosen.isEmpty else { return }
         let destination = keepZIPs ? XNATDownloads.directory(downloadFolder) : nil
@@ -641,5 +695,120 @@ private struct XNATSaveSearch: View {
                 }.keyboardShortcut(.defaultAction).disabled(duplicate || trimmed.isEmpty || filters.query == nil)
             }
         }.padding(22).frame(width: 430)
+    }
+}
+
+private struct XNATDownloadRequest: Identifiable {
+    let id = UUID()
+    let studies: [XNATStudy]
+    let folder: URL
+    let checkSize: Bool
+    let concurrency: Int
+}
+
+private struct XNATDownloadView: View {
+    let studies: [XNATStudy]
+    let folder: URL
+    let checkSize: Bool
+    let concurrency: Int
+    let completed: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var job: Task<URL, Error>?
+    @State private var progress: JobProgress?
+    @State private var result: URL?
+    @State private var failure: String?
+    @State private var finished = false
+    @State private var cancelling = false
+    @State private var estimate = ""
+    @State private var sessionProgress: [Int: JobProgress] = [:]
+    @State private var rate = XNATDownloadRate()
+    @State private var speed = XNATDownloadRate.Snapshot(bytes: 0, bytesPerSecond: 0)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Download selected data").font(.title2.bold())
+            Text("\(studies.count) selected session(s) · Verified DICOM ZIPs")
+            Text(folder.path).font(.caption).textSelection(.enabled)
+            if !estimate.isEmpty { Text(estimate).font(.callout).foregroundStyle(.secondary) }
+            if let result {
+                Label("Download complete", systemImage: "checkmark.circle.fill")
+                Text("Saved ZIPs and a session/scan index. You can import the ZIPs for review later.")
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([result]) }
+            } else if let failure {
+                Text(failure).foregroundStyle(.red).textSelection(.enabled)
+            } else {
+                ProgressView(value: progress?.converterFraction)
+                Text(cancelling ? "Cancelling…" : (progress?.stage ?? (checkSize ? "Checking download size…" : "Preparing download…")))
+                Text(progress?.detail ?? "Listing selected DICOM files before downloading.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !sessionProgress.isEmpty && !finished {
+                Text(String(format: "%.1f MB/s", speed.bytesPerSecond / 1_000_000)
+                     + " · " + ByteCountFormatter.string(fromByteCount: speed.bytes, countStyle: .file) + " received")
+                    .font(.callout.monospacedDigit())
+                    .help("Combined ZIP transfer rate over approximately five seconds, including retries. Local verification is separate.")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(studies.enumerated()), id: \.offset) { index, study in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(index + 1). " + study.session.label).fontWeight(.medium).lineLimit(1)
+                                Text(sessionProgress[index]?.stage ?? "Queued").foregroundStyle(.secondary)
+                                if let update = sessionProgress[index] {
+                                    if update.stage != "Complete" { ProgressView(value: update.converterFraction).controlSize(.small) }
+                                    Text(update.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }.font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 220)
+            }
+            HStack {
+                Spacer()
+                if finished {
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel") { cancelling = true; job?.cancel() }.disabled(cancelling)
+                }
+            }
+        }
+        .padding(24).frame(width: 520)
+        .interactiveDismissDisabled(!finished)
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
+            if !finished { speed = rate.snapshot() }
+        }
+        .task {
+            let meter = rate
+            let worker = Task.detached { () throws -> URL in
+                let updates = NativeProgress { update in
+                    Task { @MainActor in progress = update }
+                }
+                let plan = try await XNATDownloads.plan(studies, checkSize: checkSize, progress: updates)
+                if checkSize {
+                    let required = try XNATDownloads.requiredSpace(for: plan, concurrency: concurrency)
+                    await MainActor.run {
+                        estimate = "DICOM data: " + ByteCountFormatter.string(fromByteCount: plan.bytes, countStyle: .file)
+                            + ". Estimated working space: " + ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
+                            + " (includes verification and temporary files)."
+                    }
+                }
+                return try await XNATDownloads.download(plan, to: folder, progress: updates, concurrency: concurrency,
+                    sessionUpdate: { index, update in
+                        Task { @MainActor in
+                            if sessionProgress[index]?.stage != "Complete" { sessionProgress[index] = update }
+                        }
+                    }, received: { meter.record($0) })
+            }
+            job = worker
+            do {
+                result = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+            } catch {
+                failure = worker.isCancelled ? "Download cancelled. Partial files were removed." : error.localizedDescription
+            }
+            finished = true
+            if let result { completed(result) }
+        }
+        .onDisappear { job?.cancel() }
     }
 }

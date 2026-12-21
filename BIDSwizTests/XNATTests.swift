@@ -20,6 +20,10 @@ struct XNATTests {
         var requests: [URLRequest] = []
         var expireOnce = true
         var wrongSize = false
+        var cancelTransfer = false
+        var omitSizes = false
+        func omitFileSizes() { omitSizes = true }
+        func cancelNextTransfer() { cancelTransfer = true }
         var mixedIDs = false
         func useMixedIDs() { mixedIDs = true }
         var user = "researcher"
@@ -154,13 +158,93 @@ struct XNATTests {
                     #expect(param("format") == "zip")
                     progress?(1024, number == 1 ? 4096 : NSURLSessionTransferSizeUnknown)
                     try FileManager.default.copyItem(at: fixture.makeArchive(.zip), to: file)
+                    if cancelTransfer {
+                        cancelTransfer = false
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        try Task.checkCancellation()
+                    }
                     return Data()
                 }
                 #expect(param("format") == "json")
-                return try json(listing)
+                return try json(omitSizes ? listing.map { row in
+                    var copy = row; copy["Size"] = nil; return copy
+                } : listing)
             default: throw XNATError.response
             }
         }
+    }
+
+    private actor ConcurrentServer: XNATTransport {
+        let base = Server()
+        let failFirst: Bool
+        let slow: Bool
+        var active = 0
+        var peak = 0
+        var started = 0
+        init(failFirst: Bool = false, slow: Bool = false) { self.failFirst = failFirst; self.slow = slow }
+
+        func send(_ request: URLRequest, to file: URL?, progress: XNATDownloadProgress?) async throws -> Data {
+            guard let file else { return try await base.send(request, to: nil, progress: progress) }
+            active += 1; started += 1; peak = max(peak, active)
+            let first = started == 1
+            defer { active -= 1 }
+            if failFirst && first {
+                try await Task.sleep(for: .milliseconds(150))
+                try Data("partial".utf8).write(to: file)
+                throw XNATError.changed
+            }
+            try await Task.sleep(for: .milliseconds(slow || failFirst ? 5_000 : 200))
+            return try await base.send(request, to: file, progress: progress)
+        }
+    }
+
+    @Test("Simultaneous session transfers respect the chosen limit and preserve output order", arguments: [1, 2, 4])
+    func concurrentDownloads(limit: Int) async throws {
+        let root = try ArchiveFixture()
+        let http = ConcurrentServer()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let studies = (1...6).map { XNATStudy(site: site, session: XNATSession(id: "E1", label: "Session \($0)", scans: ["1"]), connection: client) }
+        let quiet = NativeProgress { _ in }
+        let plan = try await XNATDownloads.plan(studies, progress: quiet)
+        let meter = XNATDownloadRate(start: 0)
+        let output = try await XNATDownloads.download(plan, to: root.root.appendingPathComponent("Downloads"), progress: quiet,
+                                                    concurrency: limit, received: { meter.record($0) })
+        #expect(await http.peak == limit)
+        #expect(await http.active == 0)
+        #expect(await http.started == 6)
+        #expect(meter.snapshot(at: 1).bytes == 6 * 1_024)
+        let index = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: output.appendingPathComponent("index.json"))) as? [[String: Any]])
+        #expect(index.compactMap { $0["label"] as? String } == (1...6).map { "Session \($0)" })
+        let listing = try XNATDownloadedSessions.list(in: output.deletingLastPathComponent())
+        #expect(listing.sessions.count == 6 && listing.sessions.allSatisfy(\.ready))
+    }
+
+    @Test("Failure and cancellation stop concurrent workers before removing partial output", arguments: [false, true])
+    func concurrentCleanup(cancel: Bool) async throws {
+        let root = try ArchiveFixture()
+        let http = ConcurrentServer(failFirst: !cancel, slow: true)
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "Demo", scans: ["1"]), connection: client)
+        let quiet = NativeProgress { _ in }
+        let plan = try await XNATDownloads.plan([study, study, study, study], progress: quiet)
+        let folder = root.root.appendingPathComponent("Downloads")
+        let job = Task { try await XNATDownloads.download(plan, to: folder, progress: quiet) }
+        if cancel {
+            for _ in 0..<200 {
+                if await http.active == 2 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(await http.active == 2)
+            job.cancel()
+            await #expect(throws: CancellationError.self) { try await job.value }
+        } else {
+            await #expect(throws: XNATError.changed) { try await job.value }
+        }
+        #expect(await http.active == 0)
+        #expect(await http.started == 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
     @Test("Date filters request only the bounded listing and stop when all matching pages have arrived")
@@ -709,6 +793,110 @@ struct XNATTests {
         let report = try String(contentsOf: log.file, encoding: .utf8)
         #expect(report.contains("download scan=2/2 zipBytes=") && report.contains("elapsedMs="))
         #expect(!report.contains("PrivateName") && !report.contains(folder.path))
+    }
+
+    @Test("Download-only preflights all sizes, preserves subsets and publishes verified ZIPs with an index")
+    func downloadOnly() async throws {
+        let root = try ArchiveFixture()
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "Demo", scans: ["2"]), connection: client)
+        let quiet = NativeProgress { _ in }
+        let plan = try await XNATDownloads.plan([study, study], checkSize: true, progress: quiet)
+        #expect(plan.studies.count == 2 && plan.studies.allSatisfy { $0.scans.map(\.id) == ["2"] })
+        #expect(plan.archiveBytes == plan.largestScan * 2)
+        #expect(plan.largestSession == plan.bytes / 2)
+        #expect(try XNATDownloads.requiredSpace(for: plan, concurrency: 2) > XNATDownloads.requiredSpace(for: plan, concurrency: 1))
+        #expect(try XNATDownloads.requiredSpace(for: plan) < plan.archiveBytes * 3 + 512 * 1_024 * 1_024)
+        #expect(await http.requests.allSatisfy { $0.url?.query != "format=zip" })
+        let folder = root.root.appendingPathComponent("Downloads")
+        await #expect(throws: (any Error).self) {
+            try await XNATDownloads.download(plan, to: folder, progress: quiet, capacity: { _ in 0 })
+        }
+        #expect(await http.requests.allSatisfy { $0.url?.query != "format=zip" })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        // A roomy destination must not hide an undersized temporary volume.
+        await #expect(throws: (any Error).self) {
+            try await XNATDownloads.download(plan, to: folder, progress: quiet, capacity: {
+                $0 == folder ? Int64.max : 0
+            })
+        }
+        #expect(await http.requests.allSatisfy { $0.url?.query != "format=zip" })
+        let destination = try await XNATDownloads.download(plan, to: folder, progress: quiet, capacity: { _ in Int64.max })
+        let fm = FileManager.default
+        #expect(try fm.contentsOfDirectory(atPath: destination.path).sorted() == ["index.json", "session-001", "session-002"])
+        for name in ["session-001", "session-002"] {
+            #expect(try fm.contentsOfDirectory(atPath: destination.appendingPathComponent(name).path) == ["DICOM"])
+            #expect(try fm.contentsOfDirectory(atPath: destination.appendingPathComponent(name + "/DICOM").path) == ["scan-001.zip"])
+        }
+        let index = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: destination.appendingPathComponent("index.json"))) as? [[String: Any]])
+        #expect(index.count == 2 && index[0]["sessionID"] as? String == "E1")
+        let scans = try #require(index[0]["scans"] as? [[String: String]])
+        #expect(scans == [["id": "2", "archive": "DICOM/scan-001.zip"]])
+        #expect(await http.requests.filter { $0.url?.query == "format=zip" }.count == 2)
+    }
+
+    @Test("Size checking defaults off, skips the preflight and accepts manifests without sizes")
+    func optionalDownloadSize() async throws {
+        let root = try ArchiveFixture()
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "Demo", scans: ["1", "2"]), connection: client)
+        await http.omitFileSizes()
+        let quiet = NativeProgress { _ in }
+        let plan = try await XNATDownloads.plan([study], progress: quiet)
+        #expect(!plan.checkSize && plan.studies[0].scans.allSatisfy { $0.files == nil })
+        #expect(await http.requests.allSatisfy { $0.url?.path.hasSuffix("/files") != true })
+        let output = try await XNATDownloads.download(plan, to: root.root.appendingPathComponent("Downloads"), progress: quiet,
+                                                    capacity: { _ in Issue.record("Size check must be skipped"); return 0 })
+        #expect(FileManager.default.fileExists(atPath: output.appendingPathComponent("index.json").path))
+        let queries = await http.requests.filter { $0.url?.path.hasSuffix("/files") == true }.map { $0.url?.query }
+        #expect(queries == ["format=json", "format=zip", "format=json", "format=zip"])
+        await #expect(throws: (any Error).self) { try await XNATDownloads.plan([study], checkSize: true, progress: quiet) }
+    }
+
+    @Test("Download space estimates reject missing, invalid and overflowing sizes")
+    func downloadEstimates() throws {
+        for size in [nil, "", "unknown", "-1", "0", "9223372036854775808"] as [String?] {
+            var row = ["Name": "image.dcm"]
+            row["Size"] = size
+            #expect(throws: (any Error).self) { try XNATDownloads.estimatedBytes([row]) }
+        }
+        #expect(throws: (any Error).self) { try XNATDownloads.estimatedBytes([]) }
+        #expect(throws: (any Error).self) { try XNATDownloads.requiredSpace(for: Int64.max) }
+        let files: [XNATConnection.Row] = [["Name": "image.dcm", "Size": "100"]]
+        #expect(try XNATDownloads.estimatedBytes(files) == 100)
+        let needed = try XNATDownloads.requiredSpace(for: 100)
+        #expect(needed > 300)
+        try XNATDownloads.checkSpace(needed, at: URL(fileURLWithPath: "/"), capacity: { _ in needed })
+        #expect(throws: (any Error).self) {
+            try XNATDownloads.checkSpace(needed, at: URL(fileURLWithPath: "/"), capacity: { _ in needed - 1 })
+        }
+    }
+
+    @Test("Download-only removes partial output on verification failure and cancellation")
+    func downloadOnlyCleanup() async throws {
+        let root = try ArchiveFixture()
+        let http = Server()
+        let client = XNATConnection(base: server, transport: http, vault: Vault())
+        let site = try await client.connect(credentials: .alias(token), name: "Lab", existing: nil, remember: false)
+        let study = XNATStudy(site: site, session: XNATSession(id: "E1", label: "Demo"), connection: client)
+        let quiet = NativeProgress { _ in }
+        await http.corruptListing()
+        let plan = try await XNATDownloads.plan([study], checkSize: true, progress: quiet)
+        let folder = root.root.appendingPathComponent("Downloads")
+        await #expect(throws: XNATError.changed) {
+            try await XNATDownloads.download(plan, to: folder, progress: quiet, capacity: { _ in Int64.max })
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+        await http.cancelNextTransfer()
+        let cancelled = Task {
+            try await XNATDownloads.download(plan, to: folder, progress: quiet, capacity: { _ in Int64.max })
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
     @Test("Catalogs retain exact DICOM scan subsets and never supply credentials or destinations")

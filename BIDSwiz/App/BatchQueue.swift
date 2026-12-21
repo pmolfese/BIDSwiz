@@ -7,6 +7,7 @@ import Combine
     static let shared = BatchQueue()
     enum Source {
         case local(URL)
+        case downloaded(XNATDownloadedSession)
         case remote(any RemoteStudy)
     }
     struct Row: Identifiable {
@@ -19,6 +20,7 @@ import Combine
         var title: String {
             switch source {
             case .local(let url): return url.lastPathComponent
+            case .downloaded(let session): return session.label
             case .remote(let study): return study.title
             }
         }
@@ -43,6 +45,17 @@ import Combine
             if queued.insert(url.standardizedFileURL.path).inserted {
                 rows.append(Row(source: .local(url)))
             }
+        }
+    }
+
+    func addDownloaded(_ sessions: [XNATDownloadedSession]) {
+        guard !running else { error = "Finish the current batch before adding sessions."; return }
+        var queued = Set(rows.compactMap { row -> String? in
+            if case .downloaded(let session) = row.source { return session.id }
+            return nil
+        })
+        for session in sessions where session.ready {
+            if queued.insert(session.id).inserted { rows.append(Row(source: .downloaded(session))) }
         }
     }
 
@@ -103,6 +116,11 @@ import Combine
                             defer { staging?.remove() }
                             switch row.source {
                             case .local(let url): input = url
+                            case .downloaded(let session):
+                                let source = RemoteStaging(cache: cache.directory)
+                                staging = source
+                                input = source.input
+                                try session.stage(into: input, progress: progress)
                             case .remote(let study):
                                 let source = RemoteStaging(cache: cache.directory)
                                 staging = source

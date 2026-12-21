@@ -7,6 +7,7 @@ import SwiftUI
     let closeCatalog: () -> Void
     let review: ((any RemoteStudy, [any RemoteStudy]) -> Void)?
     let addToBatch: ([any RemoteStudy]) -> Void
+    let downloaded: (URL) -> Void
 }
 
 /// Bundled sources supply their own browser and preference panel. Conversion
@@ -20,6 +21,7 @@ import SwiftUI
     let browser: (SourceActions) -> AnyView
 
     static let localID = "local"
+    static let downloadedID = "downloaded"
     static let bundled = [
         SourcePlugin(id: "xnat", name: "XNAT", icon: "server.rack", catalogExtensions: ["xcat"],
                      settings: { AnyView(XNATPreferences()) },

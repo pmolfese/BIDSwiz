@@ -18,7 +18,9 @@ struct ContentView: View {
     @AppStorage(SettingsTab.preferenceKey) private var settingsTab = SettingsTab.general
     @StateObject private var store: AppStore
 
-    init(store: AppStore? = nil) {
+    private let downloadedFrom: URL?
+    init(store: AppStore? = nil, downloadedFrom: URL? = nil) {
+        self.downloadedFrom = downloadedFrom
         _store = StateObject(wrappedValue: store ?? AppStore())
     }
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
@@ -150,6 +152,9 @@ struct ContentView: View {
             if !busy { syncPhysioOffset(); syncSchema() }
         }
         .overlay { if dropTargeted && store.page != "Physiology" { RoundedRectangle(cornerRadius: 10).stroke(Color.accentColor, lineWidth: 4).padding(5).allowsHitTesting(false) } }
+        .onChange(of: downloadedFrom, initial: true) { _, folder in
+            if let folder { store.showDownloaded(folder) }
+        }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             guard !store.busy, store.page != "Physiology" else { return false }
             return DropCollector.load(providers, completion: store.importURLs)
@@ -224,17 +229,20 @@ struct ImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack {
-                Text(source.map { "Import from " + $0.name } ?? "Start with your DICOM scans").font(.largeTitle.bold())
+                Text(store.sourceID == SourcePlugin.downloadedID ? "Downloaded sessions" : (source.map { "Import from " + $0.name } ?? "Start with your DICOM scans")).font(.largeTitle.bold())
                 Spacer()
                 Picker("Source", selection: $store.sourceID) {
                     Label("Local files", systemImage: "folder").tag(SourcePlugin.localID)
                     ForEach(SourcePlugin.bundled) { item in
                         Label(item.name, systemImage: item.icon).tag(item.id)
                     }
+                    Label("Downloaded", systemImage: "arrow.down.circle").tag(SourcePlugin.downloadedID)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
             }
             ZStack(alignment: .topLeading) {
-                if source == nil { local }
+                if store.sourceID == SourcePlugin.downloadedID {
+                    XNATDownloadedBrowser(store: store)
+                } else if source == nil { local }
                 ForEach(SourcePlugin.bundled) { plugin in
                     if store.sourceID == plugin.id || visited.contains(plugin.id) {
                         plugin.browser(SourceActions(catalog: store.catalogURL, closeCatalog: { store.catalogURL = nil },
@@ -242,7 +250,8 @@ struct ImportView: View {
                                 store.startImport([], remote: first) {
                                     if !rest.isEmpty { batch.addStudies(rest); openWindow(id: "batch") }
                                 }
-                            }, addToBatch: { studies in batch.addStudies(studies); openWindow(id: "batch") }))
+                            }, addToBatch: { studies in batch.addStudies(studies); openWindow(id: "batch") },
+                            downloaded: { store.showDownloaded($0) }))
                             .onAppear { visited.insert(plugin.id) }
                             .opacity(store.sourceID == plugin.id ? 1 : 0)
                             .allowsHitTesting(store.sourceID == plugin.id)

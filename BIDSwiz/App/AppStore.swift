@@ -78,6 +78,15 @@ final class ImportCache {
     @Published var page = "Import"
     @Published var sourceID = SourcePlugin.localID
     @Published var catalogURL: URL?
+    @Published var downloadedSelection: URL?
+
+    func showDownloaded(_ folder: URL) {
+        UserDefaults.standard.set(folder.deletingLastPathComponent().path, forKey: XNATDownloads.folderKey)
+        downloadedSelection = folder
+        sourceID = SourcePlugin.downloadedID
+        page = "Import"
+    }
+
     private var download: Task<EngineResponse, Error>?
     var canCancelDownload: Bool { download != nil }
     func cancelDownload() { download?.cancel() }

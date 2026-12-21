@@ -19,7 +19,7 @@ final class XNATRedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Se
     // its own delegate so simultaneous studies cannot share counters.
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
         guard let progress else { return }
-        observation = task.observe(\.countOfBytesReceived, options: [.new]) { task, _ in
+        observation = task.observe(\.countOfBytesReceived, options: [.initial, .new]) { task, _ in
             progress(task.countOfBytesReceived, task.countOfBytesExpectedToReceive)
         }
     }
