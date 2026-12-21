@@ -30,6 +30,7 @@ enum XNATDownloads {
     struct PlannedStudy {
         let study: XNATStudy
         let scans: [Scan]
+        var metadata: [XNATScan] = []
     }
 
     struct Plan {
@@ -91,7 +92,9 @@ enum XNATDownloads {
                             "Session \(index + 1) of \(studies.count)", force: true)
             var scans: [Scan] = []
             var sessionBytes: Int64 = 0
-            for id in try await study.scanIDs() {
+            let metadata = try await study.connection.scans(in: study.session.id)
+            let ids = try study.scanIDsForDownload(metadata: metadata)
+            for id in ids {
                 try Task.checkCancellation()
                 if checkSize {
                     let files = try await study.connection.rows(.dicomFiles(session: study.session.id, scan: id))
@@ -110,7 +113,7 @@ enum XNATDownloads {
                 }
             }
             largestSession = max(largestSession, sessionBytes)
-            planned.append(PlannedStudy(study: study, scans: scans))
+            planned.append(PlannedStudy(study: study, scans: scans, metadata: metadata))
         }
         return Plan(studies: planned, bytes: bytes, largestScan: largest, largestSession: largestSession,
                     archiveBytes: archiveBytes, checkSize: checkSize)
@@ -189,8 +192,11 @@ enum XNATDownloads {
         let indexRows: [[String: Any]] = plan.studies.enumerated().map { index, item in
             ["folder": String(format: "session-%03d", index + 1), "sessionID": item.study.session.id,
              "label": item.study.session.label, "project": item.study.session.project,
-             "scans": item.scans.enumerated().map {
-                ["id": $0.element.id, "archive": String(format: "DICOM/scan-%03d.zip", $0.offset + 1)]
+             "scans": item.scans.enumerated().map { offset, scan in
+                let details = item.metadata.first { $0.id == scan.id }
+                return ["id": scan.id, "archive": String(format: "DICOM/scan-%03d.zip", offset + 1),
+                        "description": details?.description ?? "", "type": details?.type ?? "",
+                        "quality": details?.quality ?? ""]
              }]
         }
         try JSONSerialization.data(withJSONObject: indexRows, options: [.prettyPrinted, .sortedKeys])

@@ -6,6 +6,13 @@ struct XNATDownloadedSession: Identifiable {
     struct Scan: Decodable {
         let id: String
         let archive: String
+        var description: String? = nil
+        var type: String? = nil
+        var quality: String? = nil
+        var label: String {
+            let name = [description, type].compactMap { $0 }.first { !$0.isEmpty }
+            return "Scan " + id + (name.map { " · " + $0 } ?? "")
+        }
     }
     let folder: URL
     let label: String
@@ -17,6 +24,30 @@ struct XNATDownloadedSession: Identifiable {
     let missing: Int
     var id: String { folder.standardizedFileURL.path }
     var ready: Bool { !scans.isEmpty && missing == 0 }
+
+    /// A selection is a new import value; the on-disk index and ZIPs are unchanged.
+    func selectingArchives(_ selected: Set<String>) throws -> XNATDownloadedSession {
+        let subset = scans.filter { selected.contains($0.archive) }
+        guard !subset.isEmpty else { throw Engine.engineError("Select at least one scan to import.") }
+        var size: Int64 = 0
+        for scan in subset {
+            let url = try XNATDownloadedSessions.contained(scan.archive, in: folder)
+            guard let bytes = try XNATDownloadedSessions.fileSize(url) else {
+                throw Engine.engineError("Scan \(scan.id) is missing or empty. Restore its ZIP and refresh before importing.")
+            }
+            let (total, overflow) = size.addingReportingOverflow(bytes)
+            guard !overflow else { throw XNATError.response }
+            size = total
+        }
+        return XNATDownloadedSession(folder: folder, label: label, sessionID: sessionID,
+                                     project: project, scans: subset, downloaded: downloaded,
+                                     bytes: size, missing: 0)
+    }
+
+    var importID: String {
+        // Length prefixes distinguish paths containing punctuation from separators.
+        ([id] + scans.map(\.archive).sorted()).map { "\($0.utf8.count):\($0)" }.joined()
+    }
 
     func archives() throws -> [URL] {
         try scans.map { scan in

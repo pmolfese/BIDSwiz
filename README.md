@@ -67,6 +67,9 @@ BIDSwiz includes XNAT as a source in **Import** and **Batch**. Browse the MR ses
 
 **Import once.** Drop a study folder or a ZIP, tar, or tgz archive. For a typical single folder, dcm2niix reads the DICOMs in place. BIDSwiz keeps the converted images in a local review cache, ready for previews and export.
 
+Main-window errors open a separate **Activity log** window with selectable text, Copy, and Save controls. Reopen it from **File → Activity log…**. It keeps the latest 10 reports until cleared or the app quits; converter diagnostics retain up to the last 8 MiB and indicate when earlier output was omitted. Failed conversions remain blocked rather than importing partial output.
+
+
 <details>
 <summary>See the Import panel</summary>
 
@@ -135,3 +138,7 @@ Both external formats include an example command. Enable **Save a companion scri
 - [UI](BIDSwiz/UI) contains the SwiftUI screens and AppKit controls.
 - [Shared](BIDSwiz/Shared) contains archive handling, temporary-file management, and BIDS participant-table updates.
 - [Modalities/MRI](BIDSwiz/Modalities/MRI) contains the MRI workflow and its models, with subfolders for import, review, export, and resources. Add future modalities alongside `MRI`.
+
+Downloaded sessions can be expanded to show individual scans. New downloads save scan descriptions, types, and quality labels in `index.json` alongside the ZIPs for offline browsing. Older downloads remain readable and display their saved scan IDs.
+
+In Downloaded, check individual scans in the expanded rows or session inspector. Open in Review and Add to Batch use only those checked scans; clearing all scans disables those actions. The selection does not change saved ZIPs or `index.json`.

@@ -168,15 +168,12 @@ struct ContentView: View {
                 HStack { Spacer(); Button("Done") { store.showImportWarnings = false } }
             }.padding(24).frame(width: 650, height: 480)
         }
-        .alert("BIDSwiz", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {
-            if store.converterUnavailable {
-                Button("Open Settings…") {
-                    settingsTab = .general
-                    openSettings()
-                }
-            }
-            Button("OK") { store.error = nil }
-        } message: { Text(store.error ?? "") }
+        .onChange(of: store.error) { _, message in
+            guard let message else { return }
+            ActivityLog.shared.record(message, needsSettings: store.converterUnavailable)
+            store.error = nil
+            openWindow(id: "activity-log")
+        }
         .alert("Conversion complete", isPresented: Binding(get: { store.message != nil }, set: { if !$0 { store.message = nil } })) {
             Button("Show output") { NSWorkspace.shared.open(URL(fileURLWithPath: store.workspace.outputDirectory)); store.message = nil }
             Button("Done") { store.message = nil }

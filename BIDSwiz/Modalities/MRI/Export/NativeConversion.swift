@@ -240,6 +240,7 @@ enum NativeConversion {
         let descriptor = pipe.fileHandleForReading.fileDescriptor
         let started = Date()
         let timeoutMessage = "dcm2niix exceeded the \(Int(timeout))-second time limit."
+        var logTruncated = false
         var log = Data(), pending = Data(), buffer = [UInt8](repeating: 0, count: 65536), ended = false
         while !ended {
             try Task.checkCancellation()
@@ -252,7 +253,10 @@ enum NativeConversion {
             if count == 0 { ended = true; break }
             if count < 0 { if errno == EINTR { continue }; throw Engine.engineError("Could not read dcm2niix output.") }
             log.append(contentsOf: buffer.prefix(count))
-            if log.count > 8 * 1024 * 1024 { log.removeFirst(log.count - 8 * 1024 * 1024) }
+            if log.count > 8 * 1024 * 1024 {
+                logTruncated = true
+                log.removeFirst(log.count - 8 * 1024 * 1024)
+            }
             pending.append(contentsOf: buffer.prefix(count))
             while let newline = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
                 if newline != pending.startIndex { onLine(String(decoding: pending[..<newline], as: UTF8.self)) }
@@ -268,7 +272,7 @@ enum NativeConversion {
             Thread.sleep(forTimeInterval: 0.05)
         }
         process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: log, as: UTF8.self))
+        return (process.terminationStatus, (logTruncated ? "[Earlier converter output omitted; showing the last 8 MiB.]\n" : "") + String(decoding: log, as: UTF8.self))
     }
     static func writeJSON<T: Encodable>(_ value: T, _ url: URL) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

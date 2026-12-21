@@ -14,6 +14,30 @@ struct XNATDownloadedSessionsTests {
         return download
     }
 
+    @Test("Selecting scans excludes missing siblings and never widens or changes saved data")
+    func scanSelection() throws {
+        let fixture = try ArchiveFixture()
+        let folder = fixture.root.appendingPathComponent("session")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let archive = folder.appendingPathComponent("scan15.zip")
+        let original = Data("saved ZIP".utf8)
+        try original.write(to: archive)
+        let session = XNATDownloadedSession(folder: folder, label: "Session", sessionID: "E1", project: "P",
+            scans: [.init(id: "13", archive: "scan13.zip"), .init(id: "15", archive: "scan15.zip"),
+                    .init(id: "99", archive: "scan99.zip")], downloaded: Date(), bytes: 9, missing: 2)
+        let subset = try session.selectingArchives(["scan15.zip"])
+        #expect(subset.scans.map(\.id) == ["15"])
+        #expect(subset.ready && subset.bytes == Int64(original.count))
+        #expect(try subset.archives() == [archive])
+        #expect(subset.importID != session.importID)
+        #expect(try session.selectingArchives(["scan15.zip"]).importID == subset.importID)
+        #expect(throws: (any Error).self) { try session.selectingArchives([]) }
+        #expect(throws: (any Error).self) { try session.selectingArchives(["unknown.zip"]) }
+        #expect(throws: (any Error).self) { try session.selectingArchives(["scan13.zip", "scan15.zip"]) }
+        #expect(session.scans.count == 3 && session.missing == 2)
+        #expect(try Data(contentsOf: archive) == original)
+    }
+
     @Test("Finds indexed and legacy sessions, skips partial downloads and reports missing ZIPs")
     func discovery() throws {
         let fixture = try ArchiveFixture()
@@ -36,6 +60,7 @@ struct XNATDownloadedSessionsTests {
         let session = try #require(listing.sessions.first { $0.sessionID == "E1" })
         #expect(session.label == "Example" && session.project == "Study A")
         #expect(session.scans.map(\.id) == ["7"] && session.bytes == 7 && session.ready)
+        #expect(session.scans[0].description == nil && session.scans[0].label == "Scan 7")
         let files = try session.archives()
         #expect(files.count == 1 && files[0].lastPathComponent == "scan-001.zip")
         try fm.removeItem(at: files[0])

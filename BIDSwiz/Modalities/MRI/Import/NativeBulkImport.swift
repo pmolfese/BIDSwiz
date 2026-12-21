@@ -51,7 +51,7 @@ enum NativeBulkImport {
             }
         }
         guard status == 0 else {
-            throw Engine.engineError("dcm2niix could not import the selection (exit \(status)).\n" + log.suffix(6000))
+            throw Engine.engineError("dcm2niix could not import the selection (exit \(status)).\n" + log)
         }
 
         var workspace = ImportWorkspace(notices: notices, outputDirectory: output)

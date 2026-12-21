@@ -237,6 +237,15 @@ struct XNATStudy: RemoteStudy {
         try await download(into: directory, progress: progress, manifests: nil, archivesFolder: nil)
     }
 
+    func scanIDsForDownload(metadata: [XNATScan]) throws -> [String] {
+        let ids = try (session.scans ?? metadata.map(\.id)).map(XNATPath.check)
+        guard !ids.isEmpty, Set(ids).count == ids.count,
+              !ids.contains(where: { $0.uppercased() == "ALL" }) else {
+            throw Engine.engineError("The XNAT session has no scans or repeated scan identifiers.")
+        }
+        return ids
+    }
+
     func scanIDs() async throws -> [String] {
         let id = try XNATPath.check(session.id)
         let scans: [String]

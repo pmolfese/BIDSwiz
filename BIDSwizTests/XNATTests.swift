@@ -218,6 +218,7 @@ struct XNATTests {
         #expect(index.compactMap { $0["label"] as? String } == (1...6).map { "Session \($0)" })
         let listing = try XNATDownloadedSessions.list(in: output.deletingLastPathComponent())
         #expect(listing.sessions.count == 6 && listing.sessions.allSatisfy(\.ready))
+        #expect(listing.sessions.allSatisfy { $0.scans.first?.description == "T1 MPRAGE" && $0.scans.first?.quality == "usable" })
     }
 
     @Test("Failure and cancellation stop concurrent workers before removing partial output", arguments: [false, true])
@@ -833,7 +834,7 @@ struct XNATTests {
         let index = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: destination.appendingPathComponent("index.json"))) as? [[String: Any]])
         #expect(index.count == 2 && index[0]["sessionID"] as? String == "E1")
         let scans = try #require(index[0]["scans"] as? [[String: String]])
-        #expect(scans == [["id": "2", "archive": "DICOM/scan-001.zip"]])
+        #expect(scans == [["id": "2", "archive": "DICOM/scan-001.zip", "description": "", "type": "BOLD", "quality": ""]])
         #expect(await http.requests.filter { $0.url?.query == "format=zip" }.count == 2)
     }
 

@@ -10,6 +10,8 @@ struct XNATDownloadedBrowser: View {
     @State private var sessions: [XNATDownloadedSession] = []
     @State private var selected = Set<String>()
     @State private var search = ""
+    @State private var excluded: [String: Set<String>] = [:]
+    @State private var expanded = Set<String>()
     @State private var refresh = UUID()
     @State private var loading = false
     @State private var skipped = 0
@@ -19,6 +21,31 @@ struct XNATDownloadedBrowser: View {
     private var chosen: [XNATDownloadedSession] { sessions.filter { selected.contains($0.id) } }
     private var visible: [XNATDownloadedSession] {
         sessions.filter { search.isEmpty || [$0.label, $0.sessionID, $0.project].contains { $0.localizedCaseInsensitiveContains(search) } }
+    }
+
+    private func includedScans(_ session: XNATDownloadedSession) -> Set<String> {
+        Set(session.scans.map(\.archive)).subtracting(excluded[session.id] ?? [])
+    }
+    private func scanBinding(_ scan: XNATDownloadedSession.Scan, in session: XNATDownloadedSession) -> Binding<Bool> {
+        Binding(get: { !(excluded[session.id] ?? []).contains(scan.archive) }, set: { include in
+            if include { excluded[session.id, default: []].remove(scan.archive) }
+            else { excluded[session.id, default: []].insert(scan.archive) }
+        })
+    }
+    private func importSelection() throws -> [XNATDownloadedSession] {
+        try chosen.map { try $0.selectingArchives(includedScans($0)) }
+    }
+
+    private struct Row: Identifiable {
+        let session: XNATDownloadedSession
+        var scan: XNATDownloadedSession.Scan? = nil
+        var id: String { session.id + (scan.map { "#" + $0.archive } ?? "") }
+    }
+    private var rows: [Row] {
+        visible.flatMap { session in
+            [Row(session: session)] + (expanded.contains(session.id)
+                ? session.scans.map { Row(session: session, scan: $0) } : [])
+        }
     }
 
     var body: some View {
@@ -41,23 +68,59 @@ struct XNATDownloadedBrowser: View {
                     .font(.callout).foregroundStyle(.orange)
             }
             HStack(alignment: .top, spacing: 18) {
-                Table(visible, selection: $selected) {
-                    TableColumn("Session") { row in
-                        VStack(alignment: .leading) {
-                            Text(row.label).lineLimit(1).help(row.label)
-                            if !row.sessionID.isEmpty && row.sessionID != row.label {
-                                Text(row.sessionID).font(.caption).foregroundStyle(.secondary)
-                            }
+                Table(rows, selection: Binding(get: { selected }, set: { ids in
+                    selected = Set(ids.compactMap { id in rows.first { $0.id == id }?.session.id })
+                })) {
+                    TableColumn("Use") { row in
+                        if let scan = row.scan {
+                            Toggle("Include " + scan.label, isOn: scanBinding(scan, in: row.session))
+                                .labelsHidden().toggleStyle(.checkbox)
+                        } else {
+                            Toggle("Include all scans in " + row.session.label, isOn: Binding(
+                                get: { includedScans(row.session).count == row.session.scans.count },
+                                set: { all in excluded[row.session.id] = all ? [] : Set(row.session.scans.map(\.archive)) }
+                            )).labelsHidden().toggleStyle(.checkbox)
+                                .help("Select or clear all scans in this session")
                         }
-                    }.width(min: 120, ideal: 190)
-                    TableColumn("Project", value: \.project).width(min: 70, ideal: 100)
-                    TableColumn("Scans") { Text($0.scans.count.formatted()) }.width(50)
-                    TableColumn("Size") { Text(ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file)) }.width(75)
-                    TableColumn("Downloaded") { Text($0.downloaded, style: .date) }.width(100)
-                    TableColumn("Status") { row in
-                        Text(row.ready ? "Ready" : "Missing files")
-                            .foregroundStyle(row.ready ? Color.green : Color.orange)
-                    }.width(90)
+                    }.width(45)
+                    TableColumn("Session / Scan") { row in
+                        HStack {
+                            if let scan = row.scan {
+                                Label(scan.label, systemImage: "doc.zipper")
+                                    .padding(.leading, 24).help(scan.label)
+                            } else {
+                                Button {
+                                    if !expanded.insert(row.session.id).inserted { expanded.remove(row.session.id) }
+                                } label: {
+                                    Image(systemName: expanded.contains(row.session.id) ? "chevron.down" : "chevron.right")
+                                }.buttonStyle(.plain)
+                                    .accessibilityLabel("Show or hide scans for " + row.session.label)
+                                VStack(alignment: .leading) {
+                                    Text(row.session.label).help(row.session.label)
+                                    Text(row.session.sessionID).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }.lineLimit(1)
+                    }.width(min: 200, ideal: 320)
+                    TableColumn("Project / Type") { row in
+                        Text(row.scan.map { $0.type ?? "" } ?? row.session.project)
+                    }.width(min: 70, ideal: 100)
+                    TableColumn("Scans") { row in
+                        if row.scan == nil { Text("\(includedScans(row.session).count)/\(row.session.scans.count)") }
+                    }.width(50)
+                    TableColumn("Size") { row in
+                        if row.scan == nil { Text(ByteCountFormatter.string(fromByteCount: row.session.bytes, countStyle: .file)) }
+                    }.width(75)
+                    TableColumn("Downloaded") { row in
+                        if row.scan == nil { Text(row.session.downloaded, style: .date) }
+                    }.width(100)
+                    TableColumn("Status / Quality") { row in
+                        if let scan = row.scan { Text(scan.quality ?? "") }
+                        else {
+                            Text(row.session.ready ? "Ready" : "Missing files")
+                                .foregroundStyle(row.session.ready ? Color.green : Color.orange)
+                        }
+                    }.width(110)
                 }
                 .overlay {
                     if visible.isEmpty && !loading {
@@ -76,16 +139,16 @@ struct XNATDownloadedBrowser: View {
                 Spacer()
                 Button("Add to Batch") {
                     do {
-                        for session in chosen { _ = try session.archives() }
-                        batch.addDownloaded(chosen)
+                        let selection = try importSelection()
+                        batch.addDownloaded(selection)
                         openWindow(id: "batch")
                     } catch { self.error = error.localizedDescription; refresh = UUID() }
-                }.disabled(loading || batch.running || chosen.isEmpty || chosen.contains { !$0.ready })
+                }.disabled(loading || batch.running || chosen.isEmpty || chosen.contains { includedScans($0).isEmpty })
                 Button("Open in Review", action: review)
                     .buttonStyle(.borderedProminent)
-                    .disabled(loading || store.busy || chosen.count != 1 || chosen.first?.ready != true)
+                    .disabled(loading || store.busy || chosen.count != 1 || chosen.first.map { includedScans($0).isEmpty } != false)
             }
-            Text("Original downloads stay in this folder. Select one session for Review; select multiple sessions for Batch.")
+            Text("Original downloads stay in this folder. Select a session and check the scans to include. Review and Batch use only checked scans.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task(id: folder.path + refresh.uuidString) { await load() }
@@ -100,17 +163,26 @@ struct XNATDownloadedBrowser: View {
     private func inspector(_ session: XNATDownloadedSession) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(session.label).font(.title2.bold()).textSelection(.enabled)
-            Text("\(session.scans.count) saved scans").foregroundStyle(.secondary)
+            Text("\(includedScans(session).count) of \(session.scans.count) scans included").foregroundStyle(.secondary)
             if session.missing > 0 {
                 Text("\(session.missing) ZIP file(s) missing or empty. Restore the files and refresh before importing.")
                     .foregroundStyle(.orange)
+            }
+            if session.scans.allSatisfy({ $0.description == nil && $0.type == nil }) {
+                Text("Scan descriptions were not saved with this download.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Divider()
             Text("Scans").font(.headline)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(session.scans.enumerated()), id: \.offset) { _, scan in
-                        Label("Scan " + scan.id, systemImage: "doc.zipper").font(.callout)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(scan.label, isOn: scanBinding(scan, in: session)).toggleStyle(.checkbox).font(.callout)
+                            if let quality = scan.quality, !quality.isEmpty {
+                                Text("Quality: " + quality).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -129,13 +201,17 @@ struct XNATDownloadedBrowser: View {
         if panel.runModal() == .OK, let url = panel.url {
             downloadFolder = url.path
             selected.removeAll()
+            excluded.removeAll()
             refresh = UUID()
         }
     }
 
     private func review() {
         guard chosen.count == 1, let session = chosen.first else { return }
-        do { store.startImport(try session.archives(), remote: nil) }
+        do {
+            let subset = try session.selectingArchives(includedScans(session))
+            store.startImport(try subset.archives(), remote: nil)
+        }
         catch { self.error = error.localizedDescription; refresh = UUID() }
     }
 
@@ -152,6 +228,7 @@ struct XNATDownloadedBrowser: View {
             skipped = result.skipped
             if let download = store.downloadedSelection {
                 selected = result.selection(in: download)
+                for id in selected { excluded.removeValue(forKey: id) }
                 search = ""
                 store.downloadedSelection = nil
             } else {

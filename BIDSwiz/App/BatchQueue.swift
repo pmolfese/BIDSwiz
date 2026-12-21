@@ -51,11 +51,11 @@ import Combine
     func addDownloaded(_ sessions: [XNATDownloadedSession]) {
         guard !running else { error = "Finish the current batch before adding sessions."; return }
         var queued = Set(rows.compactMap { row -> String? in
-            if case .downloaded(let session) = row.source { return session.id }
+            if case .downloaded(let session) = row.source { return session.importID }
             return nil
         })
         for session in sessions where session.ready {
-            if queued.insert(session.id).inserted { rows.append(Row(source: .downloaded(session))) }
+            if queued.insert(session.importID).inserted { rows.append(Row(source: .downloaded(session))) }
         }
     }
 

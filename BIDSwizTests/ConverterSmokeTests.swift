@@ -14,6 +14,31 @@ struct ConverterSmokeTests {
         override: ProcessInfo.processInfo.environment["BIDSWIZ_DCM2NIIX"] ?? ""
     )
 
+    @Test("Failed import preserves diagnostics and removes partial output")
+    func failedImportDiagnostics() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let executable = root.appendingPathComponent("converter")
+        let message = "FIRST DIAGNOSTIC\n" + String(repeating: "details\n", count: 1200) + "LAST DIAGNOSTIC"
+        try ("#!/bin/sh\ncat <<'REPORT'\n" + message + "\nREPORT\nexit 8\n")
+            .write(to: executable, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let cache = root.appendingPathComponent("cache")
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        do {
+            _ = try NativeBulkImport.index(files: [], directFolder: root, paths: [root.path],
+                cache: cache, output: "", executable: executable.path,
+                notices: [], progress: NativeProgress { _ in })
+            Issue.record("Expected failed import")
+        } catch {
+            #expect(error.localizedDescription.contains("exit 8"))
+            #expect(error.localizedDescription.contains(message))
+        }
+        #expect(try fm.contentsOfDirectory(atPath: cache.path).isEmpty)
+    }
+
     @Test("Imports one synthetic MR series", .enabled(if: converter.isAvailable, "No executable dcm2niix was found or selected."))
     func importsSyntheticSeries() throws {
         let fm = FileManager.default
