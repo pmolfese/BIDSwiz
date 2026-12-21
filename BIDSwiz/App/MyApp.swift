@@ -10,7 +10,7 @@ import SwiftUI
 @main struct MyApp: App {
     @NSApplicationDelegateAdaptor(QuitDelegate.self) private var quitDelegate
 
-    @StateObject private var batch = BatchQueue()
+    @StateObject private var batch = BatchQueue.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {

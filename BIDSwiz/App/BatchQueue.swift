@@ -4,9 +4,24 @@ import Foundation
 import Combine
 
 @MainActor final class BatchQueue: ObservableObject {
+    static let shared = BatchQueue()
+    enum Source {
+        case local(URL)
+        case remote(any RemoteStudy)
+    }
     struct Row: Identifiable {
         let id = UUID()
-        let input: URL
+        let source: Source
+        var input: URL? {
+            if case .local(let url) = source { return url }
+            return nil
+        }
+        var title: String {
+            switch source {
+            case .local(let url): return url.lastPathComponent
+            case .remote(let study): return study.title
+            }
+        }
         var participant = ""
         var session = ""
         var result = ""
@@ -23,12 +38,26 @@ import Combine
 
     func addInputs(_ urls: [URL]) {
         guard !running else { return }
-        var queued = Set(rows.map { $0.input.standardizedFileURL.path })
+        var queued = Set(rows.compactMap { $0.input?.standardizedFileURL.path })
         for url in urls where url.isFileURL {
             if queued.insert(url.standardizedFileURL.path).inserted {
-                rows.append(Row(input: url))
+                rows.append(Row(source: .local(url)))
             }
         }
+    }
+
+    func addStudies(_ studies: [any RemoteStudy]) {
+        guard !running else { error = "Finish the current batch before adding studies."; return }
+        var queued = Set(rows.compactMap { row -> String? in
+            if case .remote(let study) = row.source { return study.sourceID }
+            return nil
+        })
+        var skipped = 0
+        for study in studies {
+            if queued.insert(study.sourceID).inserted { rows.append(Row(source: .remote(study))) }
+            else { skipped += 1 }
+        }
+        if skipped > 0 { error = "Skipped \(skipped) sessions already in this queue." }
     }
 
     var ready: Bool {
@@ -52,6 +81,7 @@ import Combine
             let converter = NativeConverterLocation.resolve(override: UserDefaults.standard.string(forKey: NativeConverterLocation.preferenceKey) ?? "")
             guard converter.isAvailable else { throw Engine.engineError("Choose dcm2niix in BIDSwiz Settings first.") }
             let version = UserDefaults.standard.string(forKey: NativeFilenameSchema.preferenceKey) ?? NativeFilenameSchema.defaultVersion
+            let defaceT1w = UserDefaults.standard.bool(forKey: Defacer.preferenceKey)
             let geOffset = UserDefaults.standard.string(forKey: NativePhysiology.GEOffset.preferenceKey) ?? NativePhysiology.GEOffset.defaultText
             let job = UUID()
             running = true; stopRequested = false
@@ -65,16 +95,32 @@ import Combine
                     do {
                         let cache = try ImportCache(session: jobs.cache)
                         let work = Task.detached(priority: .userInitiated) {
-                            try NativeBatch.convert(input: row.input, participant: row.participant, session: row.session,
-                                output: output, config: config, version: version, gePhysioOffset: geOffset, converter: converter.path, cache: cache.directory,
-                                progress: NativeProgress { update in Task { @MainActor in
-                                    if self.running && self.rows.indices.contains(i) && self.rows[i].result == "Processing…" { self.progress = update }
-                                } })
+                            let progress = NativeProgress { update in Task { @MainActor in
+                                if self.running && self.rows.indices.contains(i) && self.rows[i].result == "Processing…" { self.progress = update }
+                            } }
+                            let input: URL
+                            var staging: RemoteStaging?
+                            defer { staging?.remove() }
+                            switch row.source {
+                            case .local(let url): input = url
+                            case .remote(let study):
+                                let source = RemoteStaging(cache: cache.directory)
+                                staging = source
+                                input = source.input
+                                try await study.download(into: input, progress: progress)
+                                try Task.checkCancellation()
+                            }
+                            return try NativeBatch.convert(input: input, participant: row.participant, session: row.session,
+                                output: output, config: config, version: version, gePhysioOffset: geOffset, converter: converter.path,
+                                cache: cache.directory, defaceT1w: defaceT1w, progress: progress)
                         }
                         worker = work
                         let response = try await work.value
                         rows[i].result = response.message ?? "Exported"
                         rows[i].complete = true
+                    } catch XNATError.signIn {
+                        rows[i].result = "Paused. Sign in again in Settings → Plug-ins, then run the batch to resume."
+                        break
                     } catch { rows[i].result = error is CancellationError ? "Stopped" : error.localizedDescription }
                     progress = nil
                 }

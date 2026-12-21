@@ -8,45 +8,6 @@
 import SwiftUI
 import AppKit
 
-enum SettingsTab: String {
-    case general, protocols
-    static let preferenceKey = "settingsTab"
-}
-
-struct AppSettingsView: View {
-    @AppStorage(SettingsTab.preferenceKey) private var tab = SettingsTab.general
-    @ObservedObject private var recentProtocols = RecentProtocols.shared
-
-    var body: some View {
-        TabView(selection: $tab) {
-            ConverterSettingsView()
-                .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Removing a protocol from the menu keeps its file on disk.").font(.callout)
-                if recentProtocols.paths.isEmpty {
-                    ContentUnavailableView("No saved protocols", systemImage: "list.bullet")
-                } else {
-                    List(recentProtocols.paths, id: \.self) { path in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(URL(fileURLWithPath: path).lastPathComponent)
-                                Text(path).font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(1).truncationMode(.middle).help(path)
-                            }
-                            Spacer()
-                            Button("Remove from Menu") { recentProtocols.remove(path) }
-                                .accessibilityLabel("Remove " + path + " from menu")
-                        }.padding(.vertical, 3)
-                    }
-                }
-            }
-            .padding(20).frame(width: 560, height: 350)
-            .task { await recentProtocols.pruneMissing() }
-            .tabItem { Label("Saved Protocols", systemImage: "list.bullet") }.tag(SettingsTab.protocols)
-        }
-    }
-}
-
 struct ConverterSettingsView: View {
     @AppStorage(NativeConverterLocation.preferenceKey) private var executableOverride = ""
     @AppStorage(NativeFilenameSchema.preferenceKey) private var bidsVersion = NativeFilenameSchema.defaultVersion
@@ -61,69 +22,89 @@ struct ConverterSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Toggle("Automatically check for updates on launch", isOn: $checkForUpdatesOnLaunch)
-            Divider()
-            Picker("BIDS version", selection: $bidsVersion) {
-                ForEach(NativeFilenameSchema.versions, id: \.self) { Text($0).tag($0) }
-            }
-            HStack {
-                Text("Filename rules are bundled for offline use.").foregroundStyle(.secondary)
-                Spacer()
-                if let url = URL(string: "https://bids-specification.readthedocs.io/en/v\(bidsVersion)/schema.json") {
-                    Link("Official schema JSON", destination: url)
+            SettingsGroup {
+                Toggle(isOn: $checkForUpdatesOnLaunch) {
+                    Text("Check for updates on launch").frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.font(.callout)
-            Divider()
-            Toggle("Always show the Physiology tab", isOn: $alwaysShowPhysiology)
-            Text("The tab also appears when a study contains recordings or you choose Add physiology in Review.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Text("GE physiology start offset (s)")
-                TextField("Seconds", text: $gePhysioOffset)
-                    .textFieldStyle(.roundedBorder).frame(width: 84)
-                    .accessibilityLabel("Default GE physiology start offset in seconds")
-            }
-            if !gePhysioOffset.isEmpty && NativePhysiology.GEOffset.seconds(gePhysioOffset) == nil {
-                Text("Enter a finite number of seconds, such as -2.5.").font(.caption).foregroundStyle(.orange)
-            } else {
-                Text("For raw GE ECG and respiration, relative to the first saved volume. Clear to enter offsets in Physiology.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            Label("dcm2niix", systemImage: "gearshape.2").font(.title2.bold())
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(executableOverride.isEmpty ? "Automatic discovery" : "Custom executable").font(.headline)
-                    Label(location.isAvailable ? "Ready · \(location.source)" : "Choose an executable or install dcm2niix, then refresh.",
-                          systemImage: location.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                        .foregroundStyle(location.isAvailable ? Color.green : Color.orange)
-                    if !location.path.isEmpty {
-                        Text(location.path).font(.system(.callout, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("BIDS version")
+                        HStack {
+                            Text("Filename rules work offline.").foregroundStyle(.secondary)
+                            if let url = URL(string: "https://bids-specification.readthedocs.io/en/v\(bidsVersion)/schema.json") {
+                                Link("Official schema JSON", destination: url)
+                            }
+                        }.font(.callout)
                     }
-                    HStack {
-                        Button("Choose executable…", action: chooseExecutable)
-                        if !executableOverride.isEmpty {
-                            Button("Use automatic discovery") { executableOverride = "" }
+                    Spacer()
+                    Picker("BIDS version", selection: $bidsVersion) {
+                        ForEach(NativeFilenameSchema.versions, id: \.self) { Text($0).tag($0) }
+                    }.labelsHidden().fixedSize()
+                }
+            }
+            SettingsGroup(title: "Physiology") {
+                Toggle(isOn: $alwaysShowPhysiology) {
+                    Text("Always show the Physiology tab").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .help("The tab also appears when a study contains recordings or you choose Add physiology in Review.")
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("GE physiology start offset (s)")
+                        if !gePhysioOffset.isEmpty && NativePhysiology.GEOffset.seconds(gePhysioOffset) == nil {
+                            Text("Enter a finite number of seconds, such as -2.5.").font(.callout).foregroundStyle(.orange)
+                        } else {
+                            Text("For raw GE ECG and respiration, relative to the first saved volume. Clear to enter offsets in Physiology.")
+                                .font(.callout).foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Button("Refresh") { refreshID = UUID(); version = "" }
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
-            }.id(refreshID)
-            Text("BIDSwiz looks for dcm2niix on the app’s PATH, then in /opt/homebrew/bin and /usr/local/bin. It checks the PATH for dcm2niix_afni last. Choose a custom executable if your shell uses a different PATH.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("Check version", action: checkVersion).disabled(!location.isAvailable || checkingVersion)
-                if checkingVersion { ProgressView().controlSize(.small) }
+                    Spacer()
+                    TextField("Seconds", text: $gePhysioOffset)
+                        .textFieldStyle(.roundedBorder).frame(width: 84)
+                        .accessibilityLabel("Default GE physiology start offset in seconds")
+                }
             }
-            if !version.isEmpty { Text(version).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            converter
             Text("These settings apply across protocols on this Mac.")
                 .font(.caption).foregroundStyle(.secondary)
-        }.padding(24).frame(width: 560)
+        }
+        .toggleStyle(.switch)
         .onChange(of: executableOverride) { version = "" }
         .alert("Cannot use this executable", isPresented: Binding(get: { selectionError != nil }, set: { if !$0 { selectionError = nil } })) {
             Button("OK") { selectionError = nil }
         } message: { Text(selectionError ?? "") }
+    }
+
+    private var converter: some View {
+        SettingsGroup(title: "Converter") {
+            HStack {
+                Text("dcm2niix").font(.headline)
+                Spacer()
+                Text(executableOverride.isEmpty ? "Automatic discovery" : "Custom executable").foregroundStyle(.secondary)
+            }
+            Label(location.isAvailable ? "Ready · \(location.source)" : "Choose an executable or install dcm2niix, then refresh.",
+                  systemImage: location.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                .foregroundStyle(location.isAvailable ? Color.green : Color.orange)
+            if !location.path.isEmpty {
+                Text(location.path).font(.callout.monospaced()).textSelection(.enabled)
+            }
+            HStack {
+                Button("Choose executable…", action: chooseExecutable)
+                if !executableOverride.isEmpty {
+                    Button("Use automatic discovery") { executableOverride = "" }
+                }
+                Spacer()
+                Button("Refresh") { refreshID = UUID(); version = "" }
+            }
+            HStack {
+                Button("Check version", action: checkVersion).disabled(!location.isAvailable || checkingVersion)
+                if checkingVersion { ProgressView().controlSize(.small) }
+            }
+            if !version.isEmpty { Text(version).font(.caption).textSelection(.enabled) }
+            Text("BIDSwiz looks for dcm2niix on the app’s PATH, then in /opt/homebrew/bin and /usr/local/bin. It checks the PATH for dcm2niix_afni last. Choose a custom executable if your shell uses a different PATH.")
+                .font(.caption).foregroundStyle(.secondary)
+        }.id(refreshID)
     }
 
     private func chooseExecutable() {

@@ -1,0 +1,106 @@
+:root {
+  --ink: #172e44;
+  --muted: #516679;
+  --teal: #006e69;
+  --line: #d9e2e7;
+  --paper: #f5f8fa;
+  font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--ink);
+  scroll-padding-top: 5.6rem;
+}
+* { box-sizing: border-box }
+body, figure, h1, h2, h3 { margin: 0 }
+a { color: var(--teal); text-underline-offset: .17em }
+a:hover { color: #064eba; text-decoration: underline }
+.skip { position: absolute; left: -100vw }
+.skip:focus { left: 1rem; top: 1rem; z-index: 5; background: white }
+header { position: sticky; top: 0; background: white; border-bottom: 1px solid var(--line); z-index: 1 }
+header div, .layout { max-width: 1170px; margin: auto; padding: 0 30px }
+header div, .brand, footer { display: flex; align-items: center; justify-content: space-between }
+header div { min-height: 72px; font-size: .9rem; font-weight: 600 }
+header a, nav a, .routes a { text-decoration: none }
+.brand { gap: 10px; color: var(--ink); font-size: 1.24rem; font-weight: 760; letter-spacing: -.03em }
+.brand span { color: var(--muted); font-weight: 400; border-left: 1px solid var(--line); padding-left: 10px; letter-spacing: 0; font-size: 1rem }
+.layout { display: grid; grid-template-columns: 214px minmax(0,1fr); gap: 6%; margin-top: 52px }
+nav { position: sticky; top: 108px; align-self: start; border-right: 1px solid var(--line); font-size: .88rem; max-height: calc(100vh - 120px); overflow-y: auto }
+nav strong, .eyebrow { font-weight: 700; font-size: .71rem; letter-spacing: .12em; text-transform: uppercase; color: var(--teal) }
+nav strong { display: block; color: var(--muted); margin: 0 0 16px }
+nav a { display: block; padding: 7px 0; color: var(--ink); font-weight: 550 }
+nav a.sub { padding: 3px 0 3px 31px; color: var(--muted); font-weight: 400 }
+nav a:hover { color: var(--teal) }
+h1, h2, h3 { line-height: 1.16; text-wrap: balance }
+h1 { font-size: clamp(2.25rem, 4.7vw, 3.6rem); margin: 10px 0 14px; letter-spacing: -.052em }
+h2 { font-size: clamp(1.65rem, 3vw, 2.18rem); letter-spacing: -.04em; margin: 10px 0 20px }
+h3 { font-size: 1.3rem; letter-spacing: -.02em; margin: 38px 0 10px }
+p { margin: 12px 0 18px; max-width: 75ch }
+.lead { font-size: 1.25rem; line-height: 1.46; color: var(--muted); max-width: 56ch; margin: 0 0 26px }
+aside { background: #edf8f5; border-left: 3px solid #188e83; padding: 15px 20px; margin: 24px 0 0; font-size: .94rem }
+section, footer { border-top: 1px solid var(--line); margin: 44px 0; padding-top: 38px }
+.routes, .connect { display: grid; grid-template-columns: 1fr 1fr; gap: 18px }
+.routes > div { display: flex; flex-direction: column; padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper) }
+.routes a { margin-top: auto; font-weight: 600 }
+.routes h3, .connect h3 { margin-top: 0 }
+.connect { align-items: center; gap: 4% }
+.connect p:last-child { margin-bottom: 0 }
+figure, details { margin-top: 22px }
+main img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); box-shadow: 0 6px 18px #172e440c; cursor: zoom-in }
+figcaption, footer { font-size: .87rem; color: var(--muted); margin-top: 12px }
+details { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px }
+summary { color: var(--teal); font-weight: 600; cursor: pointer }
+details img { margin-top: 12px }
+details p:last-child { margin-bottom: 4px }
+ol { padding-left: 1.5rem }
+li { padding-left: .3rem; margin: 10px 0 }
+li::marker { font-weight: 700; color: var(--teal) }
+table { width: 100%; font-size: .91rem; border-collapse: collapse; line-height: 1.45 }
+th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
+th { background: var(--paper) }
+td:first-child { font-weight: 600 }
+td:nth-child(2), code, kbd { font: .89em/1.6 ui-monospace, monospace; overflow-wrap: anywhere }
+code, kbd { padding: 2px 5px; border-radius: 4px; background: #eef2f5 }
+@media (max-width: 940px) {
+  .layout { display: block; margin-top: 20px; max-width: 810px }
+  nav { position: static; border: none; display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 30px; font-size: .85rem; max-height: none }
+  nav strong, nav a.sub { display: none }
+  nav a { padding: 0 }
+}
+@media (max-width: 640px) {
+  :root { font-size: 16px }
+  .routes, .connect { grid-template-columns: 1fr; gap: 16px }
+  header div, .layout { padding: 0 17px }
+  header div { min-height: 60px }
+  th, td { padding: 8px 4px; overflow-wrap: anywhere }
+  table { table-layout: fixed }
+  th:last-child { width: 48% }
+  footer { gap: 12px; flex-wrap: wrap }
+}
+@media print {
+  header, nav, .skip, footer { display: none }
+  .layout { display: block; margin: 0; padding: 0 }
+  figure, aside, tr { break-inside: avoid }
+  h2, h3 { break-after: avoid }
+}
+
+#sort-demo { padding: 16px; border: 1px solid var(--line); border-radius: 10px }
+.sort-controls:not([hidden]) { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: .9rem }
+.sort-controls strong { margin-right: auto }
+#sort-demo button, #sort-demo select { cursor: pointer; font: inherit; color: var(--teal) }
+.sort-controls button, .sort-controls select { border: 1px solid var(--line); background: white; border-radius: 6px; padding: 5px 9px }
+#sort-demo [role=status] { font-size: .87rem; font-weight: 600; color: var(--teal); margin: 10px 0 }
+#sort-demo table { table-layout: fixed; font-variant-numeric: tabular-nums }
+#sort-demo th { width: auto }
+#sort-demo th:has(button) { padding: 0 }
+#sort-demo th button { width: 100%; padding: 11px 12px; background: transparent; border: none; text-align: left }
+#sort-demo th span { margin-left: .25em; font-size: .88em }
+#sort-demo button:hover, #sort-demo th[aria-sort] { background: #edf8f5 }
+#sort-demo td:nth-child(2) { font: inherit }
+@media (max-width: 640px) {
+  #sort-demo { padding: 10px }
+  #sort-demo table { font-size: .82rem }
+  #sort-demo th button { padding: 12px 3px }
+  #sort-demo th:last-child { width: 36% }
+  .sort-controls strong { width: 100% }
+}
+@media print {
+  .sort-controls:not([hidden]) { display: none }
+}

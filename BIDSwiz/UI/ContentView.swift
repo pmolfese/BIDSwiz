@@ -133,6 +133,11 @@ struct ContentView: View {
             }.padding(12).background(.bar)
         }.background(AssociationWindow(store: store, manager: undoManager).frame(width: 0, height: 0))
         .frame(minWidth: 1120, minHeight: 720).disabled(store.busy)
+        .overlay(alignment: .bottomTrailing) {
+            if store.canCancelDownload {
+                Button("Cancel import") { store.cancelDownload() }.padding(14)
+            }
+        }
         .task(id: scenePhase) {
             if scenePhase == .active { await recentProtocols.pruneMissing() }
         }
@@ -211,20 +216,57 @@ final class DropCollector: @unchecked Sendable {
 
 struct ImportView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject private var batch = BatchQueue.shared
+    @Environment(\.openWindow) private var openWindow
+    @State private var visited = Set<String>()
+    private var source: SourcePlugin? { SourcePlugin.bundled.first { $0.id == store.sourceID } }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Text(source.map { "Import from " + $0.name } ?? "Start with your DICOM scans").font(.largeTitle.bold())
+                Spacer()
+                Picker("Source", selection: $store.sourceID) {
+                    Label("Local files", systemImage: "folder").tag(SourcePlugin.localID)
+                    ForEach(SourcePlugin.bundled) { item in
+                        Label(item.name, systemImage: item.icon).tag(item.id)
+                    }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            ZStack(alignment: .topLeading) {
+                if source == nil { local }
+                ForEach(SourcePlugin.bundled) { plugin in
+                    if store.sourceID == plugin.id || visited.contains(plugin.id) {
+                        plugin.browser(SourceActions(catalog: store.catalogURL, closeCatalog: { store.catalogURL = nil },
+                            review: { first, rest in
+                                store.startImport([], remote: first) {
+                                    if !rest.isEmpty { batch.addStudies(rest); openWindow(id: "batch") }
+                                }
+                            }, addToBatch: { studies in batch.addStudies(studies); openWindow(id: "batch") }))
+                            .onAppear { visited.insert(plugin.id) }
+                            .opacity(store.sourceID == plugin.id ? 1 : 0)
+                            .allowsHitTesting(store.sourceID == plugin.id)
+                            .disabled(store.sourceID != plugin.id)
+                            .accessibilityHidden(store.sourceID != plugin.id)
+                    }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }.padding(30)
+    }
+
+    private var local: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Start with your DICOM scans").font(.largeTitle.bold())
                 Text("dcm2niix converts the selection for review. Volume counts come from each NIfTI header.").foregroundStyle(.secondary)
                 VStack(spacing: 18) {
                     Image(systemName: "tray.and.arrow.down").font(.system(size: 48)).foregroundStyle(Color.accentColor)
                     Text("Drop DICOM folders or archives here").font(.title2.weight(.medium))
-                    Text("Folders of folders · .zip · .tar · .tgz · .tar.gz").foregroundStyle(.secondary)
+                    Text("Folders of folders · .zip · .tar · .tgz · .tar.gz · XNAT .xcat catalog").foregroundStyle(.secondary)
                     Button("Choose files or folders…") { store.chooseInputs() }.buttonStyle(.borderedProminent)
                 }.frame(maxWidth: .infinity).padding(55).background(Color.accentColor.opacity(0.04), in: RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor.opacity(0.4), style: StrokeStyle(lineWidth: 1.5, dash: [6])))
                 if !store.workspace.notices.isEmpty { GroupBox("Last import") { Text(store.workspace.notices.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) } }
-            }.padding(35)
+            }
         }
     }
 

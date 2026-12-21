@@ -6,9 +6,13 @@ extension BOLDTimingEvidence {
     static let keys: Set<String> = ["RepetitionTime", "VolumeTiming", "SliceTiming", "SliceEncodingDirection",
                                     "DelayTime", "FrameAcquisitionDuration", "AcquisitionDuration"]
 
-    static func sidecar(at image: URL) throws -> [String: JSONValue] {
+    static func sidecarURL(_ image: URL) -> URL {
         let nifti = image.pathExtension == "gz" ? image.deletingPathExtension() : image
-        let json = nifti.deletingPathExtension().appendingPathExtension("json")
+        return nifti.deletingPathExtension().appendingPathExtension("json")
+    }
+
+    static func sidecar(at image: URL) throws -> [String: JSONValue] {
+        let json = sidecarURL(image)
         return try JSONDecoder().decode([String: JSONValue].self, from: Data(contentsOf: json))
     }
 

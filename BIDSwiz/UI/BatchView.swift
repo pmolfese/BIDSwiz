@@ -5,8 +5,11 @@ import UniformTypeIdentifiers
 import AppKit
 
 struct BatchView: View {
+    @AppStorage(Defacer.preferenceKey) private var defaceT1w = false
     @ObservedObject var queue: BatchQueue
     @State private var dropTargeted = false
+    @State private var source: SourcePlugin?
+    @State private var catalog: URL?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,8 +25,11 @@ struct BatchView: View {
                         Text("Each item adds one study row.").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    ForEach(SourcePlugin.bundled) { plugin in
+                        Button("Add from \(plugin.name)…") { catalog = nil; source = plugin }
+                    }
                     Button("Choose files or folders…") {
-                        choose(files: true, directories: true, multiple: true, selected: queue.addInputs)
+                        choose(files: true, directories: true, multiple: true, selected: addInputs)
                     }
                 }
                 .padding(14)
@@ -33,7 +39,10 @@ struct BatchView: View {
                 .contentShape(Rectangle())
                 .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
                     guard !queue.running else { return false }
-                    return DropCollector.load(providers, completion: queue.addInputs)
+                    return DropCollector.load(providers, completion: addInputs)
+                }
+                if defaceT1w && !queue.running {
+                    Label("Defacer will process T1w images. Review the PNGs and keep sourcedata/pre-deface/ private.", systemImage: "lock.fill").font(.callout)
                 }
                 Text("Enter a unique participant/session pair for each row. Unmatched scans are skipped.").font(.caption)
                 ScrollView {
@@ -41,7 +50,7 @@ struct BatchView: View {
                         ForEach($queue.rows) { $row in
                             VStack(alignment: .leading) {
                                 HStack {
-                                    Text(row.input.lastPathComponent).lineLimit(1).help(row.input.path)
+                                    Text(row.title).lineLimit(1).help(row.input?.path ?? row.title)
                                     Spacer()
                                     Text("sub-"); TextField("Participant", text: $row.participant).frame(width: 90).disabled(row.complete)
                                     Text("ses-"); TextField("Optional", text: $row.session).frame(width: 90).disabled(row.complete)
@@ -62,9 +71,28 @@ struct BatchView: View {
                 else { Button("Run batch") { queue.run() }.disabled(!queue.ready).buttonStyle(.borderedProminent) }
             }.padding(16)
         }
+        .sheet(item: $source) { plugin in
+            VStack {
+                HStack {
+                    Text("Add from \(plugin.name)").font(.title2.bold())
+                    Spacer()
+                    Button("Cancel") { source = nil }.keyboardShortcut(.cancelAction)
+                }
+                plugin.browser(SourceActions(catalog: catalog, closeCatalog: { catalog = nil }, review: nil,
+                    addToBatch: { queue.addStudies($0); source = nil }))
+            }.padding(22).frame(width: 880, height: 555)
+        }
         .alert("Batch conversion", isPresented: Binding(get: { queue.error != nil }, set: { if !$0 { queue.error = nil } })) {
             Button("OK") { queue.error = nil }
         } message: { Text(queue.error ?? "") }
+    }
+
+    private func addInputs(_ urls: [URL]) {
+        if let (plugin, url) = SourcePlugin.catalog(in: urls) {
+            guard urls.count == 1 else { queue.error = "Open a single catalog separately from local studies."; return }
+            catalog = url
+            source = plugin
+        } else { queue.addInputs(urls) }
     }
 
     private func choose(files: Bool, directories: Bool, multiple: Bool = false, selected: ([URL]) -> Void) {
