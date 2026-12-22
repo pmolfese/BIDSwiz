@@ -21,7 +21,9 @@ You’ll need **macOS 14 or later** and a local installation of **dcm2niix** for
 In BIDSwiz 0.2.0 and later, choose **BIDSwiz → Check for Updates…** to check GitHub for a newer release. Choose **Open Release Page** to download it.
 To check each time BIDSwiz opens, turn on launch checks in **Settings → General**. Launch checks show an alert only when a newer release is available.
 
-Press **⌘,** to open Settings. Choose **General** or **Saved Protocols** in the sidebar, or select **XNAT** or **Defacer** under **Plug-ins**. Settings remembers the last pane you opened.
+Press **⌘,** to open Settings. Choose **General** or **Saved Protocols** in the sidebar, or select **XNAT**, **Defacer**, or **Quick Look** under **Plug-ins**. Settings remembers the last pane you opened.
+
+In Finder, select a `.nii` or `.nii.gz` file and press **Space** to preview the axial, coronal, and sagittal center slices and header details. For 4D files, BIDSwiz shows the first volume. On first launch, BIDSwiz enables its Quick Look extension unless another registered provider already supports NIfTI. Change this in **Settings → Plug-ins → Quick Look**. The switch controls only BIDSwiz’s extension. If you enable several providers, macOS decides which one to use.
 
 Drop a DICOM folder into **Import**. BIDSwiz looks for `dcm2niix` on the app’s PATH, then in the usual Homebrew locations. If neither search finds it, BIDSwiz looks for AFNI’s `dcm2niix_afni` on the app’s PATH. If you keep the converter elsewhere, select the executable in **BIDSwiz → Settings**. You can start with an empty protocol or load an existing BIDSwiz or supported dcm2bids configuration.
 
@@ -135,6 +137,7 @@ Both external formats include an example command. Enable **Save a companion scri
 ## Source layout
 
 - [App](BIDSwiz/App) contains the app entry point, window state, batch queue, and quit handling.
+- [BIDSwizQuickLook](BIDSwizQuickLook) contains the Finder preview extension and NIfTI reader adapted from EVA.
 - [UI](BIDSwiz/UI) contains the SwiftUI screens and AppKit controls.
 - [Shared](BIDSwiz/Shared) contains archive handling, temporary-file management, and BIDS participant-table updates.
 - [Modalities/MRI](BIDSwiz/Modalities/MRI) contains the MRI workflow and its models, with subfolders for import, review, export, and resources. Add future modalities alongside `MRI`.

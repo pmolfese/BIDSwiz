@@ -43,6 +43,7 @@ import AppKit
     init(jobs: AppJobs) { self.jobs = jobs; super.init() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { await QuickLookSettings.shared.refresh() }
         Task { await updateChecker.checkOnLaunch() }
     }
 

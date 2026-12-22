@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>NIfTI Neuroimaging Volume</string>
+			<key>UTTypeIdentifier</key>
+			<string>gov.nih.nifti-1</string>
+			<key>UTTypeReferenceURL</key>
+			<string>https://nifti.nimh.nih.gov/</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>nii</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>application/x-nifti</string>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>gov.nih.nifti-1</string>
+				<string>public.data</string>
+				<string>org.gnu.gnu-zip-archive</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Compressed NIfTI Neuroimaging Volume</string>
+			<key>UTTypeIdentifier</key>
+			<string>gov.nih.nifti-1-gzip</string>
+			<key>UTTypeReferenceURL</key>
+			<string>https://nifti.nimh.nih.gov/</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>nii.gz</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

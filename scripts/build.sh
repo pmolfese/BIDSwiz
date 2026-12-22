@@ -29,20 +29,10 @@ done
 iconutil --convert icns "$stage/AppIcon.iconset" --output "$APP/Contents/Resources/BIDSwiz.icns"
 cp BIDSwiz/Modalities/MRI/Resources/heudiconv.py.template BIDSwiz/Modalities/MRI/Resources/bids-mri-*.json BIDSwiz/Modalities/MRI/Resources/defacer-*.nii.gz "$APP/Contents/Resources/"
 cp BIDSwiz/PrivacyInfo.xcprivacy BIDSwiz/App/Credits.rtf LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
-# Read the app target's versions with Command Line Tools alone.
+# The app and its embedded extension share project-level versions.
 project=BIDSwiz.xcodeproj/project.xcproj
-target_index=0
-while target_name=$(plutil -extract "targets.$target_index.name" raw "$project" 2>/dev/null); do
-  [[ $target_name == BIDSwiz ]] && break
-  (( ++target_index ))
-done
-if [[ $target_name != BIDSwiz ]]; then
-  print -u2 -- "Could not find the BIDSwiz target in $project."
-  exit 1
-fi
-settings="targets.$target_index.build-settings"
-version=$(plutil -extract "$settings.MARKETING_VERSION" raw "$project")
-build_number=$(plutil -extract "$settings.CURRENT_PROJECT_VERSION" raw "$project")
+version=$(plutil -extract build-settings.MARKETING_VERSION raw "$project")
+build_number=$(plutil -extract build-settings.CURRENT_PROJECT_VERSION raw "$project")
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,9 +47,29 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+/usr/libexec/PlistBuddy -c 'Merge BIDSwiz/Info.plist' "$APP/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$version" "$APP/Contents/Info.plist"
 plutil -insert CFBundleVersion -string "$build_number" "$APP/Contents/Info.plist"
 arch=$(uname -m)
+
+# Keep the local build's bundle identifier and sign its nested extension first.
+extension="$APP/Contents/PlugIns/BIDSwizQuickLook.appex"
+info="$extension/Contents/Info.plist"
+mkdir -p "$extension/Contents/MacOS"
+cp BIDSwizQuickLook/Info.plist "$info"
+plutil -insert CFBundleName -string BIDSwizQuickLook "$info"
+plutil -insert CFBundleExecutable -string BIDSwizQuickLook "$info"
+plutil -insert CFBundleIdentifier -string org.bidswiz.desktop.quicklook "$info"
+plutil -insert CFBundlePackageType -string 'XPC!' "$info"
+plutil -insert CFBundleShortVersionString -string "$version" "$info"
+plutil -insert CFBundleVersion -string "$build_number" "$info"
+plutil -insert LSMinimumSystemVersion -string 14.0 "$info"
+xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" \
+  -parse-as-library -O -application-extension -module-name BIDSwizQuickLook -Xlinker -e -Xlinker _NSExtensionMain \
+  BIDSwizQuickLook/**/*.swift -o "$extension/Contents/MacOS/BIDSwizQuickLook"
+codesign --force --sign - --entitlements BIDSwizQuickLook/QuickLook.entitlements "$extension"
+codesign --verify --strict "$extension"
+
 xcrun --sdk macosx swiftc -swift-version 5 -target "$arch-apple-macosx14.0" -module-cache-path "$PWD/.build/module-cache" \
   -parse-as-library -O -import-objc-header BIDSwiz/Shared/BIDSwiz-Bridging-Header.h \
   BIDSwiz/**/*.swift -lz -o "$APP/Contents/MacOS/BIDSwiz"

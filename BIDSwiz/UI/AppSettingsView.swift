@@ -37,10 +37,14 @@ enum SettingsTab: String {
                               symbol: "faceid", tint: Color(red: 0, green: 0.54, blue: 0.50)) {
         AnyView(DefacerPreferences())
     }
+    static let quickLook = Self(id: "quickLook", tab: .plugins, title: "Quick Look", subtitle: "NIfTI previews in Finder",
+                                symbol: "eye", tint: .indigo) {
+        AnyView(QuickLookPreferences())
+    }
     static let plugins = SourcePlugin.bundled.map { source in
         Self(id: source.id, tab: .plugins, title: source.name, subtitle: "Remote DICOM import",
              symbol: source.icon, tint: .blue) { source.settings() }
-    } + [.defacer]
+    } + [.defacer, .quickLook]
 
     func icon(size: CGFloat) -> some View {
         Image(systemName: symbol)
