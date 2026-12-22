@@ -57,6 +57,16 @@ Check the session for all its scans, or select individual scan rows. A mixed che
 
 The app retries a transient ZIP download once. **Cancel import** or **Stop batch** cancels active work. A failed or cancelled session loses its temporary files. Start that session again to retry. If Batch pauses for sign-in, update the account in Settings and click **Run batch** again. Completed rows are skipped. The queue lives in memory for this launch. Converted previews follow the usual import cache lifecycle.
 
+### Manage downloaded sessions
+
+Use **Download selected…** to save ZIPs for later. Open **Import → Downloaded** to select sessions for Review or Batch. The **Converted** column shows BIDS exports recorded on this Mac for these downloads.
+
+- A green checkmark means a BIDS export succeeded with all downloaded scans selected. Review decisions or protocol rules can still exclude individual series.
+- **Partial** means an export succeeded with a subset of scans selected.
+- A dash means there is no recorded export. Earlier exports and imports through **Local files** are not tracked.
+
+Select one or more session rows and choose **Move to Trash…** to remove their original ZIPs after confirmation. This includes unchecked scans. Other sessions and BIDS output stay in place. Check the exported files before removing the originals. BIDSwiz never moves downloads to the Trash automatically.
+
 ### Saved searches and session fields
 
 | Goal | Search and sort |

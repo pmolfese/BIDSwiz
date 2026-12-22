@@ -778,8 +778,14 @@ struct XNATTests {
         let fm = FileManager.default
         let quiet = NativeProgress { _ in }
         for _ in 0..<2 {
-            try await study.download(into: staging.input, progress: quiet)
+            let saved = try await study.download(into: staging.input, progress: quiet)
             staging.remove()
+            let listing = try XNATDownloadedSessions.list(in: folder)
+            #expect(saved != nil && listing.sessions.contains { $0.export == saved })
+            #expect(saved?.status() == nil)
+            var targets: [URL] = []
+            try XNATDownloadedSessions.moveToTrash(listing.sessions, in: folder) { targets.append($0) }
+            #expect(targets.count == listing.sessions.count)
         }
         await http.corruptListing()
         await #expect(throws: XNATError.changed) { try await study.download(into: staging.input, progress: quiet) }

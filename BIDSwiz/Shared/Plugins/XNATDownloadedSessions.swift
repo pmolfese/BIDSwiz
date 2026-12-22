@@ -22,6 +22,7 @@ struct XNATDownloadedSession: Identifiable {
     let downloaded: Date
     let bytes: Int64
     let missing: Int
+    var export: DownloadExport?
     var id: String { folder.standardizedFileURL.path }
     var ready: Bool { !scans.isEmpty && missing == 0 }
 
@@ -39,9 +40,11 @@ struct XNATDownloadedSession: Identifiable {
             guard !overflow else { throw XNATError.response }
             size = total
         }
+        var selection = export
+        if subset.count < scans.count { selection?.subset = true }
         return XNATDownloadedSession(folder: folder, label: label, sessionID: sessionID,
                                      project: project, scans: subset, downloaded: downloaded,
-                                     bytes: size, missing: 0)
+                                     bytes: size, missing: 0, export: selection)
     }
 
     var importID: String {
@@ -112,13 +115,17 @@ enum XNATDownloadedSessions {
     }
 
     static func fileSize(_ url: URL) throws -> Int64? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard values.isRegularFile == true, let size = values.fileSize, size > 0 else { return nil }
-        return Int64(size)
+        try fileInfo(url)?.size
     }
 
-    static func list(in folder: URL) throws -> Listing {
+    private static func fileInfo(_ url: URL) throws -> (size: Int64, modified: Date)? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+        guard values.isRegularFile == true, let size = values.fileSize, size > 0 else { return nil }
+        return (Int64(size), values.contentModificationDate ?? .distantPast)
+    }
+
+    static func list(in folder: URL, defaults: UserDefaults = .standard) throws -> Listing {
         let fm = FileManager.default
         guard fm.fileExists(atPath: folder.path) else { return Listing() }
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
@@ -140,6 +147,7 @@ enum XNATDownloadedSessions {
                         do {
                             guard !entry.folder.contains("/"), seen.insert(entry.folder).inserted else { throw XNATError.response }
                             let sessionFolder = try contained(entry.folder, in: download)
+                            if !fm.fileExists(atPath: sessionFolder.path), defaults.bool(forKey: DownloadExport.trashKey(sessionFolder)) { continue }
                             result.sessions.append(try session(folder: sessionFolder, label: entry.label, sessionID: entry.sessionID,
                                                                project: entry.project, scans: entry.scans, date: date))
                         } catch is CancellationError { throw CancellationError() }
@@ -147,12 +155,7 @@ enum XNATDownloadedSessions {
                     }
                 } else {
                     // Older “Keep DICOM ZIPs” downloads have one flat folder per session.
-                    let files = try fm.contentsOfDirectory(at: download, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                        .filter { $0.pathExtension.lowercased() == "zip" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-                    guard !files.isEmpty else { continue }
-                    let scans = files.map { XNATDownloadedSession.Scan(id: $0.deletingPathExtension().lastPathComponent, archive: $0.lastPathComponent) }
-                    result.sessions.append(try session(folder: download, label: download.lastPathComponent, sessionID: "",
-                                                       project: "", scans: scans, date: date))
+                    if let saved = try flatSession(in: download, date: date) { result.sessions.append(saved) }
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { result.skipped += 1 }
@@ -161,22 +164,36 @@ enum XNATDownloadedSessions {
         return result
     }
 
+    static func flatSession(in download: URL, date: Date = Date()) throws -> XNATDownloadedSession? {
+        let files = try FileManager.default.contentsOfDirectory(at: download, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            .filter { $0.pathExtension.lowercased() == "zip" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard !files.isEmpty else { return nil }
+        let scans = files.map { XNATDownloadedSession.Scan(id: $0.deletingPathExtension().lastPathComponent, archive: $0.lastPathComponent) }
+        return try session(folder: download, label: download.lastPathComponent, sessionID: "", project: "", scans: scans, date: date)
+    }
+
     private static func session(folder: URL, label: String, sessionID: String, project: String,
                                 scans: [XNATDownloadedSession.Scan], date: Date) throws -> XNATDownloadedSession {
         guard !scans.isEmpty, Set(scans.map(\.archive)).count == scans.count else { throw XNATError.response }
         var bytes: Int64 = 0, missing = 0
+        var archives: [String] = []
         for scan in scans {
             try Task.checkCancellation()
             guard scan.archive.lowercased().hasSuffix(".zip") else { throw XNATError.response }
             let url = try contained(scan.archive, in: folder)
-            if let size = try fileSize(url) {
-                let (total, overflow) = bytes.addingReportingOverflow(size)
+            if let info = try fileInfo(url) {
+                archives.append("\(scan.archive):\(info.size):\(info.modified.timeIntervalSinceReferenceDate)")
+                let (total, overflow) = bytes.addingReportingOverflow(info.size)
                 guard !overflow else { throw XNATError.response }
                 bytes = total
-            } else { missing += 1 }
+            } else {
+                archives.append("\(scan.archive):missing")
+                missing += 1
+            }
         }
         return XNATDownloadedSession(folder: folder, label: label.isEmpty ? sessionID : label,
                                      sessionID: sessionID, project: project, scans: scans,
-                                     downloaded: date, bytes: bytes, missing: missing)
+                                     downloaded: date, bytes: bytes, missing: missing,
+                                     export: DownloadExport(folder: folder, archives: archives))
     }
 }

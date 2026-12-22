@@ -87,7 +87,8 @@ final class ImportCache {
         page = "Import"
     }
 
-    private var download: Task<EngineResponse, Error>?
+    private var importedDownload: DownloadExport?
+    private var download: Task<(EngineResponse, DownloadExport?), Error>?
     var canCancelDownload: Bool { download != nil }
     func cancelDownload() { download?.cancel() }
     @Published private(set) var physiologyRequested = false
@@ -190,7 +191,7 @@ final class ImportCache {
     }
 
     func perform(_ command: String, title: String, extra: [String: Any] = [:],
-                 remote: (any RemoteStudy)? = nil, completion: @escaping (EngineResponse) -> Void) {
+                 remote: (any RemoteStudy)? = nil, downloaded: DownloadExport? = nil, completion: @escaping (EngineResponse) -> Void) {
         let jobs = AppJobs.shared
         guard !busy, !jobs.quitting else { return }
         do {
@@ -206,18 +207,20 @@ final class ImportCache {
                     Task { @MainActor in if self.activeJobID == jobID { self.progress = update } }
                 }
                 defer { staging?.remove() }
+                var saved = downloaded
                 if let remote, let staging {
-                    try await remote.download(into: staging.input, progress: NativeProgress(report))
+                    saved = try await remote.download(into: staging.input, progress: NativeProgress(report))
                     try Task.checkCancellation()
                 }
-                return try Engine.run(data, onProgress: report)
+                return (try Engine.run(data, onProgress: report), saved)
             }
             if remote != nil { download = work }
             jobs.register(jobID) { if command == "index" { work.cancel() } }
             Task {
                 defer { jobs.finished(jobID) }
                 do {
-                    let response = try await work.value
+                    let (response, saved) = try await work.value
+                    if command == "index", response.workspace != nil { importedDownload = saved }
                     download = nil
                     activeJobID = nil; busy = false; progress = nil
                     completion(response)
@@ -296,7 +299,7 @@ final class ImportCache {
         startImport(urls, remote: nil)
     }
 
-    func startImport(_ urls: [URL], remote: (any RemoteStudy)?, onSuccess: (() -> Void)? = nil) {
+    func startImport(_ urls: [URL], remote: (any RemoteStudy)?, downloaded: DownloadExport? = nil, onSuccess: (() -> Void)? = nil) {
         guard !busy else { return }
         if remote != nil && converterUnavailable { error = "Choose dcm2niix in Settings before downloading."; return }
         if !workspace.series.isEmpty {
@@ -313,7 +316,7 @@ final class ImportCache {
         let paths = remote == nil ? urls.map(\.path) : [RemoteStaging(cache: cache.directory).input.path]
         perform("index", title: "Importing DICOM scans…", extra: ["paths": paths, "cacheDirectory": cache.directory.path,
                 "dcm2niixPath": converterLocation.path,
-                "outputDirectory": workspace.outputDirectory], remote: remote) { response in
+                "outputDirectory": workspace.outputDirectory], remote: remote, downloaded: downloaded) { response in
             if var workspace = response.workspace {
                 if remote != nil { workspace.inputPaths = [] }
                 workspace.gePhysioOffset = self.workspace.gePhysioOffset
@@ -482,6 +485,7 @@ final class ImportCache {
         var extra: [String: Any] = ["defaceT1w": UserDefaults.standard.bool(forKey: Defacer.preferenceKey)]
         extra["cacheDirectory"] = importDirectory?.path
         perform("convert", title: "Preparing BIDS output…", extra: extra) { response in
+            self.importedDownload?.record()
             self.message = response.message; self.conversionReport = response.report
             self.defacerPreviews = response.defacerPreviews ?? []
             if let records = response.assessments { self.assessments = records }

@@ -15,7 +15,8 @@ struct RemoteStaging {
 protocol RemoteStudy {
     var sourceID: String { get }
     var title: String { get }
-    func download(into directory: URL, progress: NativeProgress) async throws
+    @discardableResult
+    func download(into directory: URL, progress: NativeProgress) async throws -> DownloadExport?
 }
 
 struct XNATProject: Identifiable, Hashable {
@@ -233,7 +234,8 @@ struct XNATStudy: RemoteStudy {
         return name + (scans.count == 1 ? " · Scan " : " · Scans ") + scans.joined(separator: ", ")
     }
 
-    func download(into directory: URL, progress: NativeProgress) async throws {
+    @discardableResult
+    func download(into directory: URL, progress: NativeProgress) async throws -> DownloadExport? {
         try await download(into: directory, progress: progress, manifests: nil, archivesFolder: nil)
     }
 
@@ -260,8 +262,9 @@ struct XNATStudy: RemoteStudy {
         return scans
     }
 
+    @discardableResult
     func download(into directory: URL, progress: NativeProgress,
-                  manifests: [XNATDownloads.Scan]?, archivesFolder: URL?, received: ((Int64) -> Void)? = nil) async throws {
+                  manifests: [XNATDownloads.Scan]?, archivesFolder: URL?, received: ((Int64) -> Void)? = nil) async throws -> DownloadExport? {
         let fm = FileManager.default
         let id = try XNATPath.check(session.id)
         progress.report("Checking XNAT session", "Listing MR scans…", force: true)
@@ -316,11 +319,14 @@ struct XNATStudy: RemoteStudy {
             try Self.verify(folder, files: files)
         }
         try Task.checkCancellation()
+        var saved: DownloadExport?
         if let keepZIPsIn {
             progress.report("Saving verified DICOM ZIPs", keepZIPsIn.lastPathComponent, force: true)
-            try XNATDownloads.save(archives, in: keepZIPsIn)
+            let folder = try XNATDownloads.save(archives, in: keepZIPsIn)
+            saved = try? XNATDownloadedSessions.flatSession(in: folder)?.export
         }
         success = true
+        return saved
     }
 
     // Match names and sizes without relying on XNAT's configurable ZIP directory layout.

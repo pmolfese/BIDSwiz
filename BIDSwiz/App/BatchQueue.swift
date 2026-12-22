@@ -35,7 +35,7 @@ import Combine
     @Published var running = false
     @Published var error: String?
     @Published var progress: JobProgress?
-    private var worker: Task<EngineResponse, Error>?
+    private var worker: Task<(EngineResponse, DownloadExport?), Error>?
     private var stopRequested = false
 
     func addInputs(_ urls: [URL]) {
@@ -113,6 +113,7 @@ import Combine
                             } }
                             let input: URL
                             var staging: RemoteStaging?
+                            var saved: DownloadExport?
                             defer { staging?.remove() }
                             switch row.source {
                             case .local(let url): input = url
@@ -121,19 +122,22 @@ import Combine
                                 staging = source
                                 input = source.input
                                 try session.stage(into: input, progress: progress)
+                                saved = session.export
                             case .remote(let study):
                                 let source = RemoteStaging(cache: cache.directory)
                                 staging = source
                                 input = source.input
-                                try await study.download(into: input, progress: progress)
+                                saved = try await study.download(into: input, progress: progress)
                                 try Task.checkCancellation()
                             }
-                            return try NativeBatch.convert(input: input, participant: row.participant, session: row.session,
+                            let response = try NativeBatch.convert(input: input, participant: row.participant, session: row.session,
                                 output: output, config: config, version: version, gePhysioOffset: geOffset, converter: converter.path,
                                 cache: cache.directory, defaceT1w: defaceT1w, progress: progress)
+                            return (response, saved)
                         }
                         worker = work
-                        let response = try await work.value
+                        let (response, saved) = try await work.value
+                        saved?.record()
                         rows[i].result = response.message ?? "Exported"
                         rows[i].complete = true
                     } catch XNATError.signIn {

@@ -14,12 +14,13 @@ import SwiftUI
         let sourceID = "example:1"
         let title = "Example study"
         var staged: URL?
-        func download(into directory: URL, progress: NativeProgress) async throws {
+        func download(into directory: URL, progress: NativeProgress) async throws -> DownloadExport? {
             staged = directory
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             for slice in 0..<8 {
                 try ImageFixture.dicom(slice: slice).write(to: directory.appendingPathComponent("\(slice).dcm"))
             }
+            return nil
         }
     }
 

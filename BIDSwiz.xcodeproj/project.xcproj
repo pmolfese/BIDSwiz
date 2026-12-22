@@ -23,14 +23,19 @@
         { "kind": "folder", "path": "Shared", "target-membership": [ "BIDSwiz", "BIDSwizTests" ] },
         { "kind": "folder", "path": "UI", "target-membership": [ "BIDSwiz" ] },
       ],
-    },
-    {
+    }, {
       "kind": "group",
       "path": "BIDSwizQuickLook",
       "children": [
         { "path": "Info.plist" },
         { "path": "QuickLook.entitlements" },
-        { "path": "PreviewViewController.swift", "target-membership": [ "BIDSwizQuickLook/compile-sources", "BIDSwizTests/compile-sources" ] },
+        {
+          "path": "PreviewViewController.swift",
+          "target-membership": [
+            "BIDSwizTests/compile-sources",
+            "BIDSwizQuickLook/compile-sources",
+          ],
+        },
         { "kind": "folder", "path": "NIfTI", "target-membership": [ "BIDSwizQuickLook", "BIDSwizTests" ] },
       ],
     },

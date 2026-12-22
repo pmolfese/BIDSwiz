@@ -16,11 +16,25 @@ struct XNATDownloadedBrowser: View {
     @State private var loading = false
     @State private var skipped = 0
     @State private var error: String?
+    @State private var trashSelection: [XNATDownloadedSession] = []
+    @State private var movingToTrash = false
+    @State private var trashError: String?
 
     private var folder: URL { XNATDownloads.directory(downloadFolder) }
     private var chosen: [XNATDownloadedSession] { sessions.filter { selected.contains($0.id) } }
     private var visible: [XNATDownloadedSession] {
         sessions.filter { search.isEmpty || [$0.label, $0.sessionID, $0.project].contains { $0.localizedCaseInsensitiveContains(search) } }
+    }
+
+    private var trashUnavailable: String? {
+        if loading || movingToTrash || store.busy || batch.running { return "Wait for the current operation to finish." }
+        if selected.isEmpty { return "Select one or more sessions." }
+        if !selected.isSubset(of: Set(visible.map(\.id))) { return "Clear the search to review all selected sessions." }
+        if batch.rows.contains(where: { row in
+            if case .downloaded(let session) = row.source { return !row.complete && selected.contains(session.id) }
+            return false
+        }) { return "Remove selected sessions from the pending batch first." }
+        return nil
     }
 
     private func includedScans(_ session: XNATDownloadedSession) -> Set<String> {
@@ -60,7 +74,7 @@ struct XNATDownloadedBrowser: View {
             }.font(.callout)
             HStack {
                 TextField("Find session or project", text: $search).textFieldStyle(.roundedBorder)
-                if loading { ProgressView().controlSize(.small) }
+                if loading || movingToTrash { ProgressView().controlSize(.small) }
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if skipped > 0 {
@@ -82,7 +96,7 @@ struct XNATDownloadedBrowser: View {
                             )).labelsHidden().toggleStyle(.checkbox)
                                 .help("Select or clear all scans in this session")
                         }
-                    }.width(45)
+                    }.width(34)
                     TableColumn("Session / Scan") { row in
                         HStack {
                             if let scan = row.scan {
@@ -101,26 +115,41 @@ struct XNATDownloadedBrowser: View {
                                 }
                             }
                         }.lineLimit(1)
-                    }.width(min: 200, ideal: 320)
+                    }.width(min: 145, ideal: 320)
+                    TableColumn("Converted") { row in
+                        if row.scan == nil {
+                            switch row.session.export?.status() {
+                            case .converted:
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                    .accessibilityLabel("Converted to BIDS")
+                                    .help("BIDS export succeeded with all scans selected. The export may exclude individual series.")
+                            case .partial:
+                                Text("Partial").foregroundStyle(.secondary)
+                                    .help("BIDS export succeeded with only some scans selected.")
+                            case nil:
+                                Text("—").foregroundStyle(.secondary).accessibilityLabel("No recorded BIDS export")
+                            }
+                        }
+                    }.width(68)
                     TableColumn("Project / Type") { row in
                         Text(row.scan.map { $0.type ?? "" } ?? row.session.project)
-                    }.width(min: 70, ideal: 100)
+                    }.width(min: 85, ideal: 110)
                     TableColumn("Scans") { row in
                         if row.scan == nil { Text("\(includedScans(row.session).count)/\(row.session.scans.count)") }
-                    }.width(50)
+                    }.width(40)
                     TableColumn("Size") { row in
                         if row.scan == nil { Text(ByteCountFormatter.string(fromByteCount: row.session.bytes, countStyle: .file)) }
-                    }.width(75)
+                    }.width(62)
                     TableColumn("Downloaded") { row in
-                        if row.scan == nil { Text(row.session.downloaded, style: .date) }
-                    }.width(100)
+                        if row.scan == nil { Text(row.session.downloaded, format: .dateTime.month(.abbreviated).day().year()) }
+                    }.width(88)
                     TableColumn("Status / Quality") { row in
                         if let scan = row.scan { Text(scan.quality ?? "") }
                         else {
                             Text(row.session.ready ? "Ready" : "Missing files")
                                 .foregroundStyle(row.session.ready ? Color.green : Color.orange)
                         }
-                    }.width(110)
+                    }.width(98)
                 }
                 .overlay {
                     if visible.isEmpty && !loading {
@@ -136,6 +165,21 @@ struct XNATDownloadedBrowser: View {
             HStack {
                 Text("\(visible.count) shown · \(selected.count) selected").foregroundStyle(.secondary)
                 if !selected.isEmpty { Button("Clear") { selected.removeAll() } }
+                Button(role: .destructive) {
+                    trashSelection = chosen
+                } label: {
+                    Label("Move to Trash…", systemImage: "trash")
+                }
+                .disabled(trashUnavailable != nil)
+                .help(trashUnavailable ?? "Move the selected sessions and all their scans to the Trash.")
+                .confirmationDialog(trashTitle, isPresented: Binding(
+                    get: { !trashSelection.isEmpty }, set: { if !$0 { trashSelection = [] } }
+                ), titleVisibility: .visible, presenting: trashSelection) { selection in
+                    Button("Move to Trash", role: .destructive) { moveToTrash(selection) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { selection in
+                    Text(trashMessage(selection))
+                }
                 Spacer()
                 Button("Add to Batch") {
                     do {
@@ -148,15 +192,53 @@ struct XNATDownloadedBrowser: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(loading || store.busy || chosen.count != 1 || chosen.first.map { includedScans($0).isEmpty } != false)
             }
-            Text("Original downloads stay in this folder. Select a session and check the scans to include. Review and Batch use only checked scans.")
+            Text("Scan checkboxes apply to Review and Batch. Move to Trash includes every scan in each selected session.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        .disabled(movingToTrash)
+        .alert("Couldn’t move all selected downloads to the Trash", isPresented: Binding(
+            get: { trashError != nil }, set: { if !$0 { trashError = nil } }
+        )) { Button("OK") { trashError = nil } } message: { Text(trashError ?? "") }
+        .onReceive(NotificationCenter.default.publisher(for: DownloadExport.changed)) { _ in refresh = UUID() }
         .task(id: folder.path + refresh.uuidString) { await load() }
         .onChange(of: store.downloadedSelection) { _, value in
             if value != nil { refresh = UUID() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refresh = UUID()
+        }
+    }
+
+    private var trashTitle: String {
+        if trashSelection.count == 1, let session = trashSelection.first { return "Move “\(session.label)” to the Trash?" }
+        return "Move \(trashSelection.count) downloaded sessions to the Trash?"
+    }
+
+    private func trashMessage(_ selection: [XNATDownloadedSession]) -> String {
+        let bytes = selection.reduce(Int64(0)) { min($0, Int64.max - $1.bytes) + $1.bytes }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        var message = "This moves all downloaded scans (\(size)), including unchecked scans. BIDS output is kept."
+        if selection.contains(where: { $0.export?.status() != .converted }) {
+            message += "\n\nAt least one session has no recorded BIDS export with all scans selected."
+        }
+        return message
+    }
+
+    private func moveToTrash(_ selection: [XNATDownloadedSession]) {
+        guard trashUnavailable == nil, selected == Set(selection.map(\.id)) else {
+            trashError = trashUnavailable ?? "The selection changed. Review the selected sessions and try again."
+            return
+        }
+        movingToTrash = true
+        let directory = folder
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try XNATDownloadedSessions.moveToTrash(selection, in: directory)
+                }.value
+            } catch { trashError = error.localizedDescription }
+            movingToTrash = false
+            NotificationCenter.default.post(name: DownloadExport.changed, object: nil)
         }
     }
 
@@ -210,7 +292,7 @@ struct XNATDownloadedBrowser: View {
         guard chosen.count == 1, let session = chosen.first else { return }
         do {
             let subset = try session.selectingArchives(includedScans(session))
-            store.startImport(try subset.archives(), remote: nil)
+            store.startImport(try subset.archives(), remote: nil, downloaded: subset.export)
         }
         catch { self.error = error.localizedDescription; refresh = UUID() }
     }

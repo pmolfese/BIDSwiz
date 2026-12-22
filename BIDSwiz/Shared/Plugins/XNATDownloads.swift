@@ -256,7 +256,7 @@ enum XNATDownloads {
 
     // Publish only complete, verified downloads. A fresh directory for every
     // import avoids both overwrites and identifiers in Finder.
-    static func save(_ archives: URL, in folder: URL) throws {
+    static func save(_ archives: URL, in folder: URL) throws -> URL {
         let fm = FileManager.default
         try prepare(folder)
         let id = UUID().uuidString
@@ -270,7 +270,9 @@ enum XNATDownloads {
         }
         try Task.checkCancellation()
         let stamp = Date().ISO8601Format().replacingOccurrences(of: ":", with: "")
-        try fm.moveItem(at: partial, to: folder.appendingPathComponent("XNAT-\(stamp)-\(id.prefix(8))", isDirectory: true))
+        let destination = folder.appendingPathComponent("XNAT-\(stamp)-\(id.prefix(8))", isDirectory: true)
+        try fm.moveItem(at: partial, to: destination)
         published = true
+        return destination
     }
 }

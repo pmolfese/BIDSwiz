@@ -130,3 +130,103 @@ struct XNATDownloadedSessionsTests {
         #expect(fm.fileExists(atPath: saved.path))
     }
 }
+
+extension XNATDownloadedSessionsTests {
+    private func savedPair(in root: URL) throws -> URL {
+        let folder = root.appendingPathComponent("XNAT-2026-12-22T102030Z-ABCD1234")
+        let rows = try ["session-001", "session-002"].map { name -> [String: Any] in
+            let directory = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent("DICOM"), withIntermediateDirectories: true)
+            let scans = try ["001", "002"].map { number in
+                let archive = "DICOM/scan-\(number).zip"
+                try Data(number.utf8).write(to: directory.appendingPathComponent(archive))
+                return ["id": number, "archive": archive]
+            }
+            return ["folder": name, "sessionID": "same", "label": name, "project": "P", "scans": scans]
+        }
+        try JSONSerialization.data(withJSONObject: rows).write(to: folder.appendingPathComponent("index.json"))
+        return folder
+    }
+
+    @Test("Export history survives reload, distinguishes duplicate IDs and detects changed ZIPs")
+    func exportHistory() throws {
+        let fixture = try ArchiveFixture()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        _ = try savedPair(in: fixture.root)
+        let sessions = try XNATDownloadedSessions.list(in: fixture.root).sessions
+        let original = try #require(sessions.first)
+        let full = try #require(original.export)
+        let subset = try original.selectingArchives(["DICOM/scan-001.zip"])
+        let partial = try #require(subset.export)
+        #expect(partial.status(in: defaults) == nil)
+        partial.record(in: defaults)
+        #expect(full.status(in: defaults) == .partial)
+        full.record(in: defaults)
+        partial.record(in: defaults)
+        let reloaded = try XNATDownloadedSessions.list(in: fixture.root).sessions
+        #expect(reloaded.first?.export?.status(in: defaults) == .converted)
+        #expect(reloaded.last?.export?.status(in: defaults) == nil)
+        try Data("replacement".utf8).write(to: original.folder.appendingPathComponent("DICOM/scan-001.zip"))
+        let changed = try XNATDownloadedSessions.list(in: fixture.root).sessions
+        #expect(changed.first?.export?.status(in: defaults) == nil)
+        #expect(throws: (any Error).self) {
+            try XNATDownloadedSessions.moveToTrash([original], in: fixture.root) { _ in Issue.record("Moved a changed session") }
+        }
+    }
+
+    @Test("Trash preserves other sessions, shared indexes and Put Back, and groups a whole download")
+    func trashSelection() throws {
+        let fixture = try ArchiveFixture()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = try savedPair(in: fixture.root)
+        let index = folder.appendingPathComponent("index.json")
+        let original = try Data(contentsOf: index)
+        let sessions = try XNATDownloadedSessions.list(in: fixture.root, defaults: defaults).sessions
+        let first = try #require(sessions.first)
+        let trash = fixture.root.appendingPathComponent("Trash")
+        try XNATDownloadedSessions.moveToTrash([first], in: fixture.root, defaults: defaults) { url in
+            #expect(url.path == first.folder.path)
+            try FileManager.default.moveItem(at: url, to: trash)
+        }
+        #expect(try Data(contentsOf: index) == original)
+        let remaining = try XNATDownloadedSessions.list(in: fixture.root, defaults: defaults)
+        #expect(remaining.sessions.count == 1 && remaining.sessions.first?.label == "session-002")
+        #expect(remaining.sessions.first?.ready == true)
+        try FileManager.default.moveItem(at: trash, to: first.folder)
+        let restored = try XNATDownloadedSessions.list(in: fixture.root, defaults: defaults)
+        #expect(restored.sessions.count == 2)
+        var moved: [String] = []
+        try XNATDownloadedSessions.moveToTrash(restored.sessions, in: fixture.root, defaults: defaults) { moved.append($0.path) }
+        #expect(moved == [folder.resolvingSymlinksInPath().path])
+    }
+
+    @Test("Trash refuses extra files, linked directories, partial imports and foreign folders")
+    func trashSafety() throws {
+        let fixture = try ArchiveFixture()
+        let fm = FileManager.default
+        let group = try savedPair(in: fixture.root)
+        let sessions = try XNATDownloadedSessions.list(in: fixture.root).sessions
+        let first = try #require(sessions.first)
+        var moved: [URL] = []
+        func attempt(_ selected: [XNATDownloadedSession], in root: URL) throws {
+            try XNATDownloadedSessions.moveToTrash(selected, in: root) { moved.append($0) }
+        }
+        let subset = try first.selectingArchives(["DICOM/scan-001.zip"])
+        #expect(throws: (any Error).self) { try attempt([subset], in: fixture.root) }
+        #expect(throws: (any Error).self) { try attempt([first], in: fixture.inputs) }
+        let extra = group.appendingPathComponent("session-002/DICOM/other.txt")
+        try Data("unrelated".utf8).write(to: extra)
+        #expect(throws: (any Error).self) { try attempt(sessions, in: fixture.root) }
+        try fm.removeItem(at: extra)
+        let directory = first.folder.appendingPathComponent("DICOM")
+        let relocated = first.folder.appendingPathComponent("other")
+        try fm.moveItem(at: directory, to: relocated)
+        try fm.createSymbolicLink(at: directory, withDestinationURL: relocated)
+        #expect(throws: (any Error).self) { try attempt([first], in: fixture.root) }
+        #expect(moved.isEmpty)
+    }
+}
